@@ -91,7 +91,9 @@ public class TagoClient {
             con.setRequestProperty("User-Agent", UA); // data.go.kr WAF 통과 필수
             con.setRequestProperty("Accept", "application/json");
             con.setConnectTimeout(1500);
-            con.setReadTimeout(2500);
+            // TAGO 응답은 0.1~3초로 들쭉날쭉하다(2026-12-08 실측 p50 1.4초·최대 3.0초). 2.5초면 하루 155건이
+            // 시간 초과였다. 경로 응답에 붙이는 쪽은 PlanController 가 0.9초에서 따로 끊으니 여기는 넉넉히 둔다.
+            con.setReadTimeout(5000);
             int code = con.getResponseCode();
             var is = code == 200 ? con.getInputStream() : con.getErrorStream();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
