@@ -2,11 +2,15 @@ package com.daero.web;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -19,11 +23,33 @@ import java.util.Map;
 @RestControllerAdvice
 public class ApiExceptionHandler {
 
+    /**
+     * Content-Type 을 JSON 으로 못박는다 — 정해 두면 Accept 협상을 건너뛰어, 이미지를 기대하는 요청(파비콘)에도
+     * 오류 본문을 쓸 수 있다(전에는 협상 실패가 HttpMediaTypeNotAcceptableException → 500 으로 번졌음).
+     */
     private static ResponseEntity<Map<String, Object>> body(HttpStatus status, String error, String message) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("error", error);
         m.put("message", message);
-        return ResponseEntity.status(status).body(m);
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(m);
+    }
+
+    /** 없는 주소(스캐너·파비콘·/api/mcp 등) → 404. 스택을 남기지 않는다(전에는 500 + ERROR 로그가 하루 수백 건). */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Map<String, Object>> notFound(NoResourceFoundException e) {
+        return body(HttpStatus.NOT_FOUND, "not_found", "없는 주소");
+    }
+
+    /** 공개 API 는 GET 만 받는다 → 405. */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> methodNotAllowed(HttpRequestMethodNotSupportedException e) {
+        return body(HttpStatus.METHOD_NOT_ALLOWED, "method_not_allowed", "지원하지 않는 메서드: " + e.getMethod());
+    }
+
+    /** 받을 수 없는 형식을 요구(Accept) → 406. */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<Map<String, Object>> notAcceptable(HttpMediaTypeNotAcceptableException e) {
+        return body(HttpStatus.NOT_ACCEPTABLE, "not_acceptable", "JSON 으로만 응답해요");
     }
 
     /** 필수 파라미터 누락 (예: /api/plan/coords 에 fromLat 없음). */

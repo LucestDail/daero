@@ -12,6 +12,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.nio.file.Paths;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -105,5 +106,26 @@ class ApiContractTest {
         mvc.perform(get("/api/plan/search").param("q", "  "))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("invalid_input"));
+    }
+
+    @Test
+    void 없는_주소는_500이_아니라_404_JSON() throws Exception {
+        mvc.perform(get("/api/mcp"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("not_found"));
+    }
+
+    @Test
+    void 이미지를_기대하는_파비콘_요청도_404() throws Exception {
+        // 브라우저는 Accept: image/* 로 묻는다 — 오류 본문(JSON)이 협상에 실패해 406/500 으로 번지면 안 된다
+        mvc.perform(get("/favicon.ico").accept("image/avif", "image/webp"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void GET_외_메서드는_405() throws Exception {
+        mvc.perform(post("/api/plan/search").param("q", "역"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.error").value("method_not_allowed"));
     }
 }

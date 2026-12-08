@@ -28,6 +28,18 @@ sudo systemctl enable --now daero-watchdog.timer
 ```
 확인: `systemctl list-timers daero-watchdog.timer` · 동작 로그 `journalctl -t daero-watchdog`.
 
+## 상태 보고서 (사람이 돌리는 점검)
+워치독은 다시 띄우기만 하고 알리지 않는다. 지금 상태와 사용량은 로컬에서 한 번에 본다.
+```bash
+python3 deploy/daero-report.py              # 지난 24시간
+python3 deploy/daero-report.py --hours 168  # 지난 7일(nginx 로그 보관 14일)
+```
+- 밖에서 HTTPS·경로 탐침을 재고, 서버에는 SSH로 스크립트를 넘겨 수집만 한다(서버에 설치·저장 없음).
+- 보는 것: 서비스·워치독 재시작·인증서·메모리/스왑·디스크·백업, API 요청·응답 코드·분당 최대, TAGO 실패,
+  누가 쓰나(UA·Referer로 앱 WebView/네이티브/외부 사이트 구분), 많이 부른 IP.
+- 없는 `/api/*` 주소(스캐너)는 사용량·오류에서 뺀다. 탐침은 UA `daero-report/1.0`으로 보내고 집계에서 뺀다.
+- 종료 코드 0 정상 · 1 주의 · 2 문제. 접속 설정은 `DAERO_SSH`(기본 `ubuntu@43.203.124.186`)·`DAERO_SSH_KEY`·`DAERO_URL`.
+
 ## 인증서 (Let's Encrypt 자동 갱신 + nginx 자동 반영)
 - certbot.timer 가 만료 30일 전 자동 갱신. 갱신 성공 시
   `/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh`(`systemctl reload nginx`)가 자동 실행되어
