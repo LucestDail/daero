@@ -1,7 +1,31 @@
 # daero 운영 가이드
 
 프로덕션: **https://daero.duckdns.org** (AWS Lightsail 2GB, Ubuntu 24.04, `ubuntu@43.203.124.186`).
-구성: systemd(`daero.service`, `-Xmx1500m`) + nginx 리버스 프록시(443) + Let's Encrypt + prebuild 스냅샷(`~/daero/data/timetable.bin`).
+구성: systemd(`daero.service`) + nginx 리버스 프록시(443) + Let's Encrypt + prebuild 스냅샷(`~/daero/data/timetable.bin`).
+
+## 서버 쪽에서 바꿀 것 (improve-2026-12-20 배포 때)
+코드만으로는 반영되지 않아요. 배포하면서 손으로 바꿔요.
+
+1. **힙 1500m → 900m** (`/etc/systemd/system/daero.service` 의 `ExecStart`):
+   ```
+   ExecStart=/usr/bin/java -Xmx900m -jar /home/ubuntu/daero/daero.jar --daero.gtfs.path= --daero.timetable.bin=/home/ubuntu/daero/data/timetable.bin --tago.stops.path=/home/ubuntu/daero/data/bus_stops.csv
+   ```
+   그다음 `sudo systemctl daemon-reload && sudo systemctl restart daero`. 근거: 살아 있는 힙 ~510MB(로컬 실측, `start-prod.sh` 주석).
+   1500m 에서는 RSS 1.1GB + 스왑 600MB 였어요. 새 스냅샷(2025 GTFS)을 올리면 `jcmd`가 없으니 RSS·스왑을 보고 다시 판단해요.
+2. **워치독·백업 스크립트 교체**: repo `deploy/daero-watchdog.sh`, `deploy/backup-snapshot.sh` 를 서버 `~/daero/deploy/` 로 복사(실행 권한 유지).
+   타이머·크론은 그대로예요.
+3. **nginx 는 바꿀 것 없음.** 앱 레이트리밋이 `X-Real-IP` 를 쓰는데, 지금 설정에 `proxy_set_header X-Real-IP $remote_addr;` 가 이미 있어요.
+   이 줄을 지우면 모든 요청이 127.0.0.1 하나로 묶여 한도를 함께 써요. 선택: 로그 형식에 `$request_time` 을 넣으면 운영 응답시간 분포를 잴 수 있어요.
+4. 실시간 키(`TAGO_KEY`, `SEOUL_BUS_KEY`)는 지금처럼 환경변수로 둬요.
+
+## 동작 요약 (2026-12-20 기준)
+- **경로 캐시**: 같은 질의(좌표 소수 4자리·출발 분·대안 수)는 3분, 최대 1,000개. `daero.plan-cache.*`. 1,000개가 차도 힙 +10MB 안쪽(실측).
+- **실시간 부착**: 풀 4개·대기열 32, 0.9초 기다림, 요청 시각이 지금 ±30분일 때만, 원본별 연속 5번 실패면 60초 쉼. `daero.realtime.*`.
+- **서울 실시간**: 정류장 CSV 의 4자리 서울 번호에 0을 채워 5자리로 불러요(전에는 서울 정류장 27%가 조용히 빠졌어요).
+  서울 API 의 `headerCd` 로 실패(WARN)·정류장 모름(INFO, 10분 캐시)·버스 없음(DEBUG)을 나눠 남겨요.
+- **집계**: `/api/gtfs/stats` 의 `realtime`(attempts·ok·noArrivals·notFound·failed·attached·late·rejected·breakerSkipped·outsideWindow)과 `planCache`(hits·misses·size). 기동 후 누적이에요.
+- **정류장 CSV**: 따옴표·쉼표 든 이름을 읽어요. 옛 변환본과 20261109판 원본 둘 다 읽혀요.
+- 클라이언트 끊김(Broken pipe)은 ERROR 로 남기지 않아요(DEBUG).
 
 ## 배포 (jar 교체)
 로컬에서:
@@ -16,6 +40,8 @@ ssh -i <key> ubuntu@<ip> 'cd ~/daero && cp daero.jar daero.jar.bak && mv daero.j
 ## 자가복구 워치독 (행·무응답 자동 재시작)
 `daero.service` 의 `Restart=on-failure` 는 프로세스 종료만 커버. 프로세스는 살아있으나 응답이 멈춘
 상태(행·GC 폭주)는 **워치독**이 헬스체크로 잡아 재시작한다(2분 주기, 3회 연속 실패 시). 알림 없음.
+실패 = `/api/gtfs/stats` 가 200 이 아니거나, 200 이어도 `"loaded":true` 가 없음. 서비스가 켜진 지 5분(`DAERO_WATCHDOG_GRACE_SEC`) 안의
+`loaded:false` 는 스냅샷 적재 중으로 보고 세지 않아요.
 
 설치(최초 1회):
 ```bash
@@ -50,8 +76,10 @@ python3 deploy/daero-report.py --hours 168  # 지난 7일(nginx 로그 보관 14
 
 ## 백업 / 복구 / 재빌드
 서버엔 GTFS 원본이 없고 **스냅샷(`timetable.bin`)과 `bus_stops.csv`만** 상주.
-- 백업: `~/daero/deploy/backup-snapshot.sh` → `~/daero/backup/` 에 타임스탬프 사본(최근 3개). 크론 예:
+- 백업: `~/daero/deploy/backup-snapshot.sh` → `~/daero/backup/` 에 타임스탬프 사본(최근 3개, 이름 속 타임스탬프 순으로 정리).
+  2026-12-20 전 판은 `ls -t` 로 정리해서 `cp -p` 로 시각이 같은 새 사본을 바로 지웠어요. 서버 백업이 7·8월 사본 3개뿐인 이유예요. 크론 예:
   `0 4 * * 0 /home/ubuntu/daero/deploy/backup-snapshot.sh`(매주 일 04:00).
 - 스냅샷 손상/유실 복구: 백업본을 `~/daero/data/timetable.bin` 로 복원 후 `sudo systemctl restart daero`.
+- KTDB 전국 GTFS 는 `calendar.txt` 서비스가 하나(모든 요일)뿐이라 요일 구분이 없어요. 스냅샷 형식에도 요일 정보는 없어요.
 - 스냅샷 **재빌드**(데이터 갱신 시)는 GTFS 원본이 있는 로컬/개발 머신에서:
   `./start-backend.sh`(GTFS 로드→빌드→`data/timetable.bin` 저장) → 새 `timetable.bin` 을 서버로 scp.
