@@ -20,7 +20,7 @@ WORKDIR /app
 COPY --from=build /app.jar app.jar
 
 # JVM 힙: 2GB 인스턴스 기준 1500m(스냅샷 로드형). 필요 시 compose/run 에서 덮어쓰기.
-ENV JAVA_OPTS="-Xmx1500m"
+ENV JAVA_OPTS="-Xmx900m"
 # Spring relaxed binding: DAERO_TIMETABLE_BIN → daero.timetable.bin, DAERO_GTFS_PATH → daero.gtfs.path
 ENV DAERO_TIMETABLE_BIN="/app/data/timetable.bin"
 ENV DAERO_GTFS_PATH=""

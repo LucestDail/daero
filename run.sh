@@ -5,8 +5,8 @@
 #   1) 빌드(한 번): cd backend && ./mvnw clean package -DskipTests
 #   2) 스냅샷 준비: data/timetable.bin (여유 머신에서 ./start-backend.sh 로 생성 후 복사,
 #      또는 GitHub Release 등에서 내려받기). 스냅샷이 있으면 GTFS 없이 저메모리로 기동.
-#   3) 실행: ./run.sh            (기본 -Xmx700m, 1GB 인스턴스 목표)
-#            XMX=1500m ./run.sh  (2GB 인스턴스면 여유롭게)
+#   3) 실행: ./run.sh            (기본 -Xmx700m, 1GB 인스턴스 목표. 살아 있는 힙 ~510MB 라 빠듯함)
+#            XMX=900m ./run.sh   (2GB 인스턴스 권장값. 근거는 start-prod.sh 주석)
 set -e
 cd "$(dirname "$0")"
 XMX="${XMX:-700m}"

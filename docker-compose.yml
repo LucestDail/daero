@@ -15,7 +15,7 @@ services:
       # 스냅샷·데이터는 이미지 외부에서 마운트(코드/데이터 분리). 읽기 전용.
       - ./data:/app/data:ro
     environment:
-      - JAVA_OPTS=-Xmx1500m
+      - JAVA_OPTS=-Xmx900m
       - DAERO_TIMETABLE_BIN=/app/data/timetable.bin
       - DAERO_GTFS_PATH=
       # 실시간 버스도착 API 키(없으면 실시간 기능만 비활성, 경로탐색은 정상).
