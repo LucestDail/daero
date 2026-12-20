@@ -58,11 +58,28 @@ public class RateLimitFilter extends OncePerRequestFilter {
         chain.doFilter(req, res);
     }
 
-    /** 리버스 프록시(nginx) 뒤에서는 X-Forwarded-For 첫 IP가 실제 클라이언트. */
-    private static String clientIp(HttpServletRequest req) {
-        String xff = req.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) return xff.split(",")[0].trim();
-        return req.getRemoteAddr();
+    /**
+     * 레이트리밋에 쓸 클라이언트 IP.
+     * nginx 는 X-Real-IP 를 자기가 본 접속 주소($remote_addr)로 <b>덮어쓴다</b>. 반면 X-Forwarded-For 는 클라이언트가 보낸 값
+     * 뒤에 붙이기만 해서, 첫 값을 쓰면 요청마다 가짜 IP 를 넣어 앱 한도를 피할 수 있었다. 그래서 X-Forwarded-For 는 보지 않는다.
+     * X-Real-IP 도 프록시가 넣었을 때만 믿는다 — 접속 주소가 루프백·사설망(같은 호스트의 nginx, Docker 망)일 때만.
+     * 바깥에서 앱 포트로 바로 들어온 요청이면 접속 주소를 그대로 쓴다.
+     */
+    static String clientIp(HttpServletRequest req) {
+        String remote = req.getRemoteAddr();
+        String real = req.getHeader("X-Real-IP");
+        if (real != null && !real.isBlank() && isTrustedProxy(remote)) return real.trim();
+        return remote;
+    }
+
+    private static boolean isTrustedProxy(String addr) {
+        if (addr == null || addr.isBlank()) return false;
+        try {
+            java.net.InetAddress a = java.net.InetAddress.getByName(addr); // 숫자 주소라 DNS 조회 없음
+            return a.isLoopbackAddress() || a.isSiteLocalAddress();
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
     }
 
     /** 단순 토큰버킷 — 마지막 소비 이후 경과에 비례해 회복. */
