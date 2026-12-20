@@ -128,4 +128,71 @@ class ApiContractTest {
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(jsonPath("$.error").value("method_not_allowed"));
     }
+
+    @Test
+    void 없는_정류장ID도_message를_준다() throws Exception {
+        mvc.perform(get("/api/plan").param("fromStop", "S1").param("toStop", "NOPE"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("unknown stopId"))
+                .andExpect(jsonPath("$.message").exists());
+    }
+
+    @Test
+    void 근처_정류장이_없으면_message를_준다() throws Exception {
+        mvc.perform(get("/api/plan/coords")
+                        .param("fromLat", "33.0").param("fromLon", "124.0")
+                        .param("toLat", "37.54").param("toLon", "127.0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("no nearby stops"))
+                .andExpect(jsonPath("$.message").exists())
+                .andExpect(jsonPath("$.srcStops").value(0));
+    }
+
+    @Test
+    void 정류장_검색은_이름이_같은_역을_먼저() throws Exception {
+        // "Y" → "Y역"(지하철역, 이름 = 검색어+역)이 맨 앞
+        mvc.perform(get("/api/plan/search").param("q", "Y"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].name").value("Y역"));
+        // "정류장" → 이름이 정확히 같은 것은 없고 모두 버스 정류장 → 짧은 이름 먼저(외딴정류장은 뒤로)
+        mvc.perform(get("/api/plan/search").param("q", "정류장").param("limit", "3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[*].name", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem("외딴정류장"))));
+    }
+
+    @Test
+    void 같은_좌표질의는_캐시에서_답한다() throws Exception {
+        // 소수 5자리 차이(≈1m)는 같은 키
+        mvc.perform(get("/api/plan/coords")
+                        .param("fromLat", "37.50001").param("fromLon", "127.0000")
+                        .param("toLat", "37.5400").param("toLon", "127.0000")
+                        .param("time", "07:40").param("alternatives", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cached").doesNotExist());
+        mvc.perform(get("/api/plan/coords")
+                        .param("fromLat", "37.50002").param("fromLon", "127.0000")
+                        .param("toLat", "37.5400").param("toLon", "127.0000")
+                        .param("time", "07:40").param("alternatives", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cached").value(true))
+                .andExpect(jsonPath("$.found").value(true));
+    }
+
+    @Test
+    void stats에_실시간과_캐시_집계가_있다() throws Exception {
+        mvc.perform(get("/api/gtfs/stats"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.realtime.enabled").value(false))
+                .andExpect(jsonPath("$.realtime.failed").exists())
+                .andExpect(jsonPath("$.planCache.hits").exists());
+    }
+
+    @Test
+    void 클라이언트_끊김은_오류로_세지_않는다() {
+        Exception abort = new RuntimeException(new java.io.IOException("Broken pipe"));
+        org.assertj.core.api.Assertions.assertThat(ApiExceptionHandler.isClientAbort(abort)).isTrue();
+        org.assertj.core.api.Assertions.assertThat(new ApiExceptionHandler().generic(abort)).isNull();
+        org.assertj.core.api.Assertions.assertThat(ApiExceptionHandler.isClientAbort(new IllegalStateException("x"))).isFalse();
+    }
 }

@@ -22,23 +22,40 @@ public class PlanController {
     private final TimetableBuilder builder;
     private final RaptorRouter router;
     private final RoutingGate gate;
-    private final com.daero.client.TagoStopIndex tagoStops;
-    private final com.daero.client.TagoClient tago;
-    private final com.daero.client.SeoulBusClient seoulBus;
+    private final com.daero.client.RealtimeEnricher realtime;
+    private final PlanCache cache;
 
-    /** 이름으로 정류장 검색. */
+    /**
+     * 이름으로 정류장 검색. 전에는 정류장 순서대로 앞 limit 개를 줘서 `수서`에 수서1리가 수서역보다 먼저 나왔다.
+     * 지금은 전부 훑어 순위를 매긴다: 이름이 같은 역 → 이름이 같은 정류장 → 이름이 검색어로 시작하는 역 →
+     * 이름에 검색어가 든 역 → 검색어로 시작하는 정류장 → 나머지. 같은 순위면 짧은 이름 먼저. "q역"도 같은 이름으로 본다.
+     */
     @GetMapping("/search")
     public List<Map<String, Object>> search(@RequestParam String q, @RequestParam(defaultValue = "20") int limit) {
         if (q == null || q.isBlank()) throw new IllegalArgumentException("q(검색어)는 비어 있을 수 없습니다");
         Timetable tt = builder.getTimetable();
         List<Map<String, Object>> out = new ArrayList<>();
         if (tt == null) return out;
-        for (int s = 0; s < tt.nStops && out.size() < limit; s++) {
-            if (tt.stopName[s] != null && tt.stopName[s].contains(q)) {
-                out.add(stopMap(tt, s));
-            }
+        String qq = q.trim();
+        int lim = Math.max(1, Math.min(limit, 200));
+        List<int[]> hits = new ArrayList<>(); // [rank, nameLength, stop]
+        for (int s = 0; s < tt.nStops; s++) {
+            String name = tt.stopName[s];
+            if (name == null || !name.contains(qq)) continue;
+            hits.add(new int[]{searchRank(name, qq, tt.isRailStop(s)), name.length(), s});
         }
+        hits.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0])
+                : a[1] != b[1] ? Integer.compare(a[1], b[1]) : Integer.compare(a[2], b[2]));
+        for (int i = 0; i < hits.size() && out.size() < lim; i++) out.add(stopMap(tt, hits.get(i)[2]));
         return out;
+    }
+
+    static int searchRank(String name, String q, boolean rail) {
+        boolean exact = name.equals(q) || name.equals(q + "역");
+        if (exact) return rail ? 0 : 1;
+        boolean prefix = name.startsWith(q);
+        if (rail) return prefix ? 2 : 3;
+        return prefix ? 4 : 5;
     }
 
     /** 좌표 근처 정류장 조회(진단용): 반경 내 정류장을 모드(ID 접두어)와 도보초와 함께. */
@@ -70,20 +87,28 @@ public class PlanController {
                                   @RequestParam(required = false) String time,
                                   @RequestParam(defaultValue = "1") int alternatives) {
         Timetable tt = builder.getTimetable();
-        if (tt == null) return ResponseEntity.status(503).body(Map.of("error", "timetable not built"));
+        if (tt == null) return notBuilt();
         Integer src = tt.stopIndex.get(fromStop), dst = tt.stopIndex.get(toStop);
         if (src == null || dst == null)
-            return ResponseEntity.badRequest().body(Map.of("error", "unknown stopId"));
+            return ResponseEntity.badRequest().body(err("unknown stopId",
+                    "없는 정류장 ID: " + (src == null ? fromStop : toStop) + " (/api/plan/search 로 찾을 수 있어요)"));
         int departSec = parseTime(time);
         int alts = clampAlts(alternatives);
-        return ResponseEntity.ok(gate.run(() -> {
-            long t0 = System.nanoTime();
-            int[] s1 = {src}, z = {0}, d1 = {dst};
-            List<RaptorRouter.Result> normal = router.journeys(s1, z, d1, z, departSec, false);
-            List<RaptorRouter.Result> rail = router.journeys(s1, z, d1, z, departSec, true);
-            RaptorRouter.Result walk = walkJourney(tt.lat[src], tt.lon[src], tt.lat[dst], tt.lon[dst], departSec);
-            return renderTagged(tt, normal, rail, walk, departSec, alts, (System.nanoTime() - t0) / 1_000_000);
-        }));
+        String key = PlanCache.stopsKey(fromStop, toStop, departSec, alts);
+        Map<String, Object> base = cache.get(key);
+        boolean hit = base != null;
+        if (!hit) {
+            base = gate.run(() -> {
+                long t0 = System.nanoTime();
+                int[] s1 = {src}, z = {0}, d1 = {dst};
+                List<RaptorRouter.Result> normal = router.journeys(s1, z, d1, z, departSec, false);
+                List<RaptorRouter.Result> rail = router.journeys(s1, z, d1, z, departSec, true);
+                RaptorRouter.Result walk = walkJourney(tt.lat[src], tt.lon[src], tt.lat[dst], tt.lon[dst], departSec);
+                return renderTagged(tt, normal, rail, walk, departSec, alts, (System.nanoTime() - t0) / 1_000_000);
+            });
+            cache.put(key, base);
+        }
+        return ResponseEntity.ok(respond(base, departSec, hit));
     }
 
     /** 좌표 → 좌표 door-to-door(접근·하차 도보 포함). */
@@ -95,29 +120,83 @@ public class PlanController {
         requireCoord(fromLat, fromLon, "출발");
         requireCoord(toLat, toLon, "도착");
         Timetable tt = builder.getTimetable();
-        if (tt == null) return ResponseEntity.status(503).body(Map.of("error", "timetable not built"));
-        List<int[]> src = topAccess(tt.nearestStops(fromLat, fromLon, ACCESS_RADIUS_M, WALK_SPEED));
-        List<int[]> dst = topAccess(tt.nearestStops(toLat, toLon, ACCESS_RADIUS_M, WALK_SPEED));
-        if (src.isEmpty() || dst.isEmpty())
-            return ResponseEntity.badRequest().body(Map.of("error", "no nearby stops", "srcStops", src.size(), "dstStops", dst.size()));
+        if (tt == null) return notBuilt();
+        // 좌표를 소수 4자리(≈11m)로 맞춰 계산한다 — 캐시 키와 같은 값이라 적중해도 결과가 같다.
+        double fLat = PlanCache.round4(fromLat), fLon = PlanCache.round4(fromLon);
+        double tLat = PlanCache.round4(toLat), tLon = PlanCache.round4(toLon);
+        int departSec = parseTime(time);
+        int alts = clampAlts(alternatives);
+        String key = PlanCache.coordsKey(fLat, fLon, tLat, tLon, departSec, alts);
+        Map<String, Object> cached = cache.get(key);
+        if (cached != null) return ResponseEntity.ok(respond(cached, departSec, true));
+
+        List<int[]> src = topAccess(tt.nearestStops(fLat, fLon, ACCESS_RADIUS_M, WALK_SPEED));
+        List<int[]> dst = topAccess(tt.nearestStops(tLat, tLon, ACCESS_RADIUS_M, WALK_SPEED));
+        if (src.isEmpty() || dst.isEmpty()) {
+            Map<String, Object> e = err("no nearby stops",
+                    "출발지나 도착지 " + (int) ACCESS_RADIUS_M + "m 안에 정류장이 없어요");
+            e.put("srcStops", src.size());
+            e.put("dstStops", dst.size());
+            return ResponseEntity.badRequest().body(e);
+        }
 
         int[] ss = new int[src.size()], sa = new int[src.size()];
         for (int i = 0; i < src.size(); i++) { ss[i] = src.get(i)[0]; sa[i] = src.get(i)[1]; }
         int[] ds = new int[dst.size()], de = new int[dst.size()];
         for (int i = 0; i < dst.size(); i++) { ds[i] = dst.get(i)[0]; de[i] = dst.get(i)[1]; }
 
-        int departSec = parseTime(time);
-        int alts = clampAlts(alternatives);
         Map<String, Object> m = gate.run(() -> {
             long t0 = System.nanoTime();
             List<RaptorRouter.Result> normal = router.journeys(ss, sa, ds, de, departSec, false);
             List<RaptorRouter.Result> rail = router.journeys(ss, sa, ds, de, departSec, true);
-            RaptorRouter.Result walk = walkJourney(fromLat, fromLon, toLat, toLon, departSec);
+            RaptorRouter.Result walk = walkJourney(fLat, fLon, tLat, tLon, departSec);
             return renderTagged(tt, normal, rail, walk, departSec, alts, (System.nanoTime() - t0) / 1_000_000);
         });
         m.put("accessStops", src.size());
         m.put("egressStops", dst.size());
-        return ResponseEntity.ok(m);
+        cache.put(key, m);
+        return ResponseEntity.ok(respond(m, departSec, false));
+    }
+
+    /**
+     * 캐시에 둔(실시간 없는) 결과 → 내보낼 응답. 실시간을 붙일 수 있으면 추천 경로의 leg 들만 복사해 거기에 붙인다
+     * (공유본은 고치지 않는다). 루트의 legs 와 options[0].legs 는 원래 같은 목록이라 복사본도 함께 바꿔 끼운다.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> respond(Map<String, Object> base, int departSec, boolean cacheHit) {
+        Map<String, Object> out = new LinkedHashMap<>(base);
+        if (cacheHit) out.put("cached", true);
+        if (!realtime.isEnabled() || !(base.get("options") instanceof List<?> opts) || opts.isEmpty()) return out;
+        Map<String, Object> first = (Map<String, Object>) opts.get(0);
+        List<Map<String, Object>> legs = (List<Map<String, Object>>) first.get("legs");
+        if (legs == null || com.daero.client.RealtimeEnricher.firstBusLeg(legs) == null) return out;
+        java.time.LocalDate today = java.time.LocalDate.now(com.daero.client.RealtimeEnricher.KST);
+        if (!realtime.nearNow(today, departSec)) { // 미래·과거 조회엔 "지금" 도착 정보를 붙이지 않는다
+            realtime.countOutsideWindow();
+            return out;
+        }
+        List<Map<String, Object>> legsCopy = new ArrayList<>(legs.size());
+        for (Map<String, Object> l : legs) legsCopy.add(new LinkedHashMap<>(l));
+        Map<String, Object> firstCopy = new LinkedHashMap<>(first);
+        firstCopy.put("legs", legsCopy);
+        List<Object> optsCopy = new ArrayList<>(opts);
+        optsCopy.set(0, firstCopy);
+        out.put("options", optsCopy);
+        out.put("legs", legsCopy);
+        realtime.enrich(legsCopy, today, departSec);
+        return out;
+    }
+
+    private static ResponseEntity<Map<String, Object>> notBuilt() {
+        return ResponseEntity.status(503).body(err("timetable not built", "시간표를 불러오는 중이에요. 잠시 후 다시 시도하세요"));
+    }
+
+    /** 오류 본문 {error, message} — ApiExceptionHandler 와 같은 모양. */
+    private static Map<String, Object> err(String error, String message) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("error", error);
+        m.put("message", message);
+        return m;
     }
 
     // ── 렌더링/유틸 ─────────────────────────────────────────
@@ -145,7 +224,7 @@ public class PlanController {
         RaptorRouter.Result primary = minScore(primaryCands);
         List<Map<String, Object>> opts = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
-        opts.add(oneJourney(tt, primary, departSec, "추천", true)); // 실시간은 추천에만
+        opts.add(oneJourney(tt, primary, departSec, "추천")); // 실시간은 respond() 에서 추천에만
         seen.add(key(primary));
 
         // 후보를 우선순위대로 모아 중복 제거하며 maxAlts 까지 대안 추가
@@ -164,7 +243,7 @@ public class PlanController {
             String tag = (String) c[1];
             // 비현실적으로 느린 대안 제거: 추천보다 1.8배 & 30분 이상 더 걸리는 경로는 노이즈(예: 완행 철도)로 간주
             if (!"도보".equals(tag) && r.durationSec() > primDur * 1.8 && r.durationSec() - primDur > 1800) continue;
-            if (seen.add(key(r))) opts.add(oneJourney(tt, r, departSec, tag, false));
+            if (seen.add(key(r))) opts.add(oneJourney(tt, r, departSec, tag));
         }
 
         m.put("found", true);
@@ -208,7 +287,7 @@ public class PlanController {
         return r.legs().stream().anyMatch(l -> "SUBWAY".equals(l.mode()) || "RAIL".equals(l.mode()));
     }
 
-    private Map<String, Object> oneJourney(Timetable tt, RaptorRouter.Result r, int departSec, String tag, boolean withRealtime) {
+    private Map<String, Object> oneJourney(Timetable tt, RaptorRouter.Result r, int departSec, String tag) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("tag", tag);
         m.put("departure", fmt(departSec));
@@ -237,53 +316,13 @@ public class PlanController {
             }
             legs.add(lm);
         }
-        if (withRealtime) enrichRealtime(legs); // 첫 버스 승차 정류장에 실시간 도착 부착(추천 경로만)
         m.put("legs", legs);
         return m;
     }
 
     /**
-     * 첫 대중교통 leg가 버스면 승차 정류장의 실시간 도착을 찾아 해당 노선 ETA를 부착.
-     * 서울(도시코드 11)은 서울시 API(arsId), 그 외는 TAGO(nodeId). 0.9초 시간제한.
-     */
-    private void enrichRealtime(List<Map<String, Object>> legs) {
-        if (!tagoStops.isLoaded() || (!tago.isEnabled() && !seoulBus.isEnabled())) return;
-        for (Map<String, Object> leg : legs) {
-            String mode = (String) leg.get("mode");
-            if ("WALK".equals(mode)) continue;      // 접근/환승 도보는 건너뛰고
-            if (!"BUS".equals(mode)) return;         // 첫 대중교통이 버스가 아니면(지하철 등) 실시간 생략
-            Object fl = leg.get("fromLat"), fo = leg.get("fromLon");
-            if (fl == null || fo == null) return;
-            String[] tn = tagoStops.nearest(((Number) fl).doubleValue(), ((Number) fo).doubleValue(), 60);
-            if (tn == null) return;                  // 근처 정류장 없음
-            String nodeId = tn[0], cityCode = tn[1], arsId = tn[2];
-            String routeNo = String.valueOf(leg.getOrDefault("route", ""));
-            boolean seoul = "11".equals(cityCode);
-            if (seoul ? !seoulBus.isEnabled() : !tago.isEnabled()) return;
-            // 응답 지연 방지 위해 0.9초 시간제한(초과 시 생략; 백그라운드가 캐시 채워 다음 요청은 빠름).
-            List<com.daero.client.BusArrival> arrivals;
-            try {
-                arrivals = java.util.concurrent.CompletableFuture
-                        .supplyAsync(() -> seoul ? seoulBus.arrivals(arsId) : tago.arrivals(cityCode, nodeId))
-                        .get(900, java.util.concurrent.TimeUnit.MILLISECONDS);
-            } catch (Exception e) {
-                return;
-            }
-            for (com.daero.client.BusArrival a : arrivals) {
-                if (a.routeNo().equals(routeNo)) {
-                    leg.put("realtimeMin", a.etaMin());
-                    leg.put("realtimeSec", a.etaSec());
-                    leg.put("realtimeStopsLeft", a.stopsLeft());
-                    break;
-                }
-            }
-            return; // 첫 버스 leg 하나만
-        }
-    }
-
-    /**
      * 도시 대중교통(버스·지하철) 구간만 통합요금 근사: 기본 1250원 + 10km 초과 5km마다 100원.
-     * 철도·항공 구간은 실요금 체계가 달라 요금 산정에서 제외(거리에 포함하지 않음, fareNote로 별도 안내).
+     * 철도·항공 구간은 실요금 체계가 달라 요금 산정에서 제외(거리에 포함하지 않음). 철도만 타면 0 이다.
      */
     private int estimateFare(Timetable tt, RaptorRouter.Result r) {
         double km = 0;

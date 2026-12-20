@@ -20,6 +20,8 @@ public class GtfsController {
 
     private final GtfsLoader loader;
     private final TimetableBuilder builder;
+    private final com.daero.client.RealtimeEnricher realtime;
+    private final PlanCache planCache;
 
     @GetMapping("/stats")
     public Map<String, Object> stats() {
@@ -33,6 +35,8 @@ public class GtfsController {
             m.put("stops", t.nStops);
             m.put("patterns", t.nPatterns);
             m.put("note", "원본 피드 해제됨 — routes/trips/stopTimes 카운트는 /api/gtfs/timetable 참조");
+            m.put("realtime", realtime.stats());
+            m.put("planCache", planCache.stats());
             return m;
         }
         m.put("loaded", !f.isEmpty());
@@ -42,6 +46,8 @@ public class GtfsController {
         m.put("stopTimes", f.stopTimes().size());
         m.put("calendars", f.calendars().size());
         m.put("transfers", f.transfers().size());
+        m.put("realtime", realtime.stats());
+        m.put("planCache", planCache.stats());
         return m;
     }
 

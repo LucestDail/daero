@@ -65,6 +65,25 @@ public final class Timetable {
         this.grid = buildGrid(nStops, lat, lon);
     }
 
+    private volatile boolean[] railStop; // 지하철·철도 패턴이 서는 정류장(검색 순위용, 처음 쓸 때 계산)
+
+    /** 정류장 s 에 지하철·일반철도 패턴이 서는지(= 역). */
+    public boolean isRailStop(int s) {
+        boolean[] r = railStop;
+        if (r == null) {
+            r = new boolean[nStops];
+            int subway = com.daero.gtfs.model.Route.Mode.SUBWAY.ordinal(), rail = com.daero.gtfs.model.Route.Mode.RAIL.ordinal();
+            for (int i = 0; i < nStops; i++) {
+                for (int j = stopPatOffset[i]; j < stopPatOffset[i + 1]; j++) {
+                    int m = patternMode[stopPatId[j]];
+                    if (m == subway || m == rail) { r[i] = true; break; }
+                }
+            }
+            railStop = r;
+        }
+        return r[s];
+    }
+
     /** 패턴 p 의 정차 개수. */
     public int patternLength(int p) {
         return patternStopOffset[p + 1] - patternStopOffset[p];
