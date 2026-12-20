@@ -30,6 +30,7 @@ public class TagoClient {
             "http://apis.data.go.kr/1613000/ArvlInfoInqireService/getSttnAcctoArvlPrearngeInfoList";
     private static final String UA = "Mozilla/5.0 (compatible; daero/1.0; +https://daero.duckdns.org)";
     private static final long TTL_MS = 15_000;
+    private static final int MAX_CACHE = 50_000;
 
     private final String serviceKey;
     private final ObjectMapper om;
@@ -46,34 +47,52 @@ public class TagoClient {
 
     /** 정류소(cityCode, nodeId)의 실시간 도착 목록. 미설정/실패 시 빈 목록(캐시 있으면 캐시). */
     public List<BusArrival> arrivals(String cityCode, String nodeId) {
-        if (!isEnabled() || cityCode == null || nodeId == null) return List.of();
+        return lookup(cityCode, nodeId).arrivals();
+    }
+
+    /** 정류소 조회 + 결과 종류. 정상·버스 없음만 15초 캐시하고, 실패는 캐시하지 않는다(직전 캐시가 있으면 그 목록을 함께 준다). */
+    public RealtimeLookup lookup(String cityCode, String nodeId) {
+        if (!isEnabled() || cityCode == null || nodeId == null) return RealtimeLookup.disabled();
         String key = cityCode + "|" + nodeId;
         long now = System.currentTimeMillis();
         Cached c = cache.get(key);
-        if (c != null && now - c.ts < TTL_MS) return c.list;
+        if (c != null && now - c.ts < TTL_MS) return c.result;
+        RealtimeLookup r;
         try {
             String url = BASE + "?serviceKey=" + enc(serviceKey)
                     + "&cityCode=" + enc(cityCode) + "&nodeId=" + enc(nodeId)
                     + "&numOfRows=50&pageNo=1&_type=json";
-            List<BusArrival> list = parse(get(url));
-            cache.put(key, new Cached(now, list));
-            return list;
+            r = parse(get(url));
         } catch (Exception e) {
-            log.warn("[tago] 도착조회 실패 city={} node={}: {}", cityCode, nodeId, e.getMessage());
-            return c != null ? c.list : List.of();
+            r = RealtimeLookup.error(null, e.getMessage());
         }
+        if (r.status() == RealtimeLookup.Status.ERROR) {
+            log.warn("[tago] 도착조회 실패 city={} node={}: {}", cityCode, nodeId, r.detail());
+            return RealtimeLookup.error(c != null ? c.result.arrivals() : null, r.detail());
+        }
+        if (r.status() == RealtimeLookup.Status.NO_ARRIVALS) log.debug("[tago] 버스 없음 city={} node={}", cityCode, nodeId);
+        cache.put(key, new Cached(now, r));
+        if (cache.size() > MAX_CACHE) cache.clear();
+        return r;
     }
 
-    private List<BusArrival> parse(String body) throws Exception {
+    /**
+     * 응답 본문 → 결과. resultCode 00 정상, 03 데이터 없음(버스 없음), 그 밖(22 한도 초과, 30 키 미등록 등)은 실패.
+     * 한도 초과 때는 JSON 대신 XML 이 오므로 readTree 가 실패해 예외 → 실패로 센다.
+     */
+    RealtimeLookup parse(String body) throws Exception {
         List<BusArrival> out = new ArrayList<>();
         JsonNode root = om.readTree(body);
         JsonNode header = root.path("response").path("header");
-        if (!"00".equals(header.path("resultCode").asText())) return out; // 정상 아님(도착정보 없음 등)
+        String code = header.path("resultCode").asText("");
+        String detail = "resultCode=" + code + " " + header.path("resultMsg").asText("");
+        if ("03".equals(code)) return RealtimeLookup.of(out, detail);
+        if (!"00".equals(code)) return RealtimeLookup.error(null, detail);
         JsonNode item = root.path("response").path("body").path("items").path("item");
-        if (item.isMissingNode() || item.isNull()) return out;
+        if (item.isMissingNode() || item.isNull()) return RealtimeLookup.of(out, detail);
         if (item.isArray()) { for (JsonNode n : item) out.add(toArrival(n)); }
         else out.add(toArrival(item)); // 1건이면 객체
-        return out;
+        return RealtimeLookup.of(out, detail);
     }
 
     private BusArrival toArrival(JsonNode n) {
@@ -92,7 +111,7 @@ public class TagoClient {
             con.setRequestProperty("Accept", "application/json");
             con.setConnectTimeout(1500);
             // TAGO 응답은 0.1~3초로 들쭉날쭉하다(2026-12-08 실측 p50 1.4초·최대 3.0초). 2.5초면 하루 155건이
-            // 시간 초과였다. 경로 응답에 붙이는 쪽은 PlanController 가 0.9초에서 따로 끊으니 여기는 넉넉히 둔다.
+            // 시간 초과였다. 경로 응답에 붙이는 쪽은 RealtimeEnricher 가 0.9초에서 따로 끊으니 여기는 넉넉히 둔다.
             con.setReadTimeout(5000);
             int code = con.getResponseCode();
             var is = code == 200 ? con.getInputStream() : con.getErrorStream();
@@ -112,5 +131,5 @@ public class TagoClient {
         return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 
-    private record Cached(long ts, List<BusArrival> list) {}
+    private record Cached(long ts, RealtimeLookup result) {}
 }

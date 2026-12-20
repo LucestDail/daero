@@ -36,7 +36,7 @@ public final class CsvReader {
     }
 
     /** RFC4180 유사: 따옴표 필드 + "" 이스케이프 + 필드 내 콤마 허용. */
-    static String[] parseLine(String line) {
+    public static String[] parseLine(String line) {
         List<String> out = new ArrayList<>();
         StringBuilder cur = new StringBuilder();
         boolean inQuotes = false;

@@ -1,5 +1,6 @@
 package com.daero.client;
 
+import com.daero.gtfs.util.CsvReader;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -78,13 +79,16 @@ public class TagoStopIndex {
                 r.readLine(); // 헤더: 정류장번호,정류장명,위도,경도,정보수집일,모바일단축번호,도시코드,...
                 String line;
                 while ((line = r.readLine()) != null) {
-                    String[] c = line.split(",");
+                    // 20261109판 원본부터 일부 칸을 따옴표로 감싸고("37040"), 정류장명에 쉼표가 든 행("서면,광무교")도
+                    // 따옴표로 감싼다. split(",") 로는 따옴표가 남고 454행이 한 칸씩 밀려서 따옴표를 아는 파서로 읽는다.
+                    String[] c = CsvReader.parseLine(line);
                     if (c.length < 7) continue;
                     try {
-                        double la = Double.parseDouble(c[2].trim());
-                        double lo = Double.parseDouble(c[3].trim());
-                        ids.add(c[0].trim()); cities.add(c[6].trim());
-                        arss.add(c[5].trim());  // 모바일단축번호(서울 arsId)
+                        double la = Double.parseDouble(c[2]);
+                        double lo = Double.parseDouble(c[3]);
+                        String city = c[6];
+                        ids.add(c[0]); cities.add(city);
+                        arss.add(normalizeArsId(city, c[5]));  // 모바일단축번호(서울 arsId)
                         lats.add(la); lons.add(lo);
                     } catch (NumberFormatException ignore) { /* 좌표 파싱 실패 행 스킵 */ }
                 }
@@ -111,6 +115,18 @@ public class TagoStopIndex {
         } catch (Exception e) {
             log.error("[tago-stops] 로드 실패: {}", e.getMessage());
         }
+    }
+
+    /**
+     * 서울(도시코드 11) 정류소고유번호(arsId)는 5자리다. CSV 의 모바일단축번호는 앞자리 0이 빠져
+     * 서울 정류장 약 27%가 4자리(예: 서울역버스환승센터 2005 → 02005)라 서울 API 가 "결과 없음"을 준다.
+     * 숫자뿐인 서울 번호만 5자리로 0을 채운다. 다른 도시는 TAGO 가 nodeId 로 찾으므로 그대로 둔다.
+     */
+    static String normalizeArsId(String cityCode, String raw) {
+        String a = raw == null ? "" : raw.trim();
+        if (!"11".equals(cityCode) || a.isEmpty() || a.length() >= 5) return a;
+        for (int i = 0; i < a.length(); i++) if (!Character.isDigit(a.charAt(i))) return a;
+        return "0".repeat(5 - a.length()) + a;
     }
 
     private static double dist(double lat1, double lon1, double lat2, double lon2) {

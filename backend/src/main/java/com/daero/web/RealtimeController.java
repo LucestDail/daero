@@ -29,8 +29,11 @@ public class RealtimeController {
             m.put("arrivals", List.of());
             return m;
         }
+        // status 로 "버스 없음(no_arrivals)"과 "조회 실패(error)"를 가른다. 실패면 직전 캐시가 있을 때만 arrivals 가 찬다.
+        com.daero.client.RealtimeLookup r = tago.lookup(cityCode, nodeId);
+        m.put("status", r.status().name().toLowerCase());
         List<Map<String, Object>> arr = new ArrayList<>();
-        for (com.daero.client.BusArrival a : tago.arrivals(cityCode, nodeId)) {
+        for (com.daero.client.BusArrival a : r.arrivals()) {
             Map<String, Object> o = new LinkedHashMap<>();
             o.put("routeNo", a.routeNo());
             o.put("routeType", a.routeType());
