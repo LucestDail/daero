@@ -81,7 +81,24 @@ public class ApiExceptionHandler {
     /** 그 외 — 스택 트레이스는 로그로만, 응답엔 일반 메시지. */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> generic(Exception e) {
+        if (isClientAbort(e)) {
+            // 클라이언트가 응답을 받기 전에 끊음(Broken pipe 등). 우리 쪽 오류가 아니고 쓸 곳도 없다 → 조용히.
+            log.debug("[api] 클라이언트 연결 끊김: {}", e.toString());
+            return null;
+        }
         log.error("[api] 처리되지 않은 예외", e);
         return body(HttpStatus.INTERNAL_SERVER_ERROR, "internal_error", "서버 내부 오류");
+    }
+
+    /** 원인 사슬에 클라이언트 끊김(Tomcat ClientAbortException, Broken pipe, Connection reset)이 있는지. */
+    static boolean isClientAbort(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if ("org.apache.catalina.connector.ClientAbortException".equals(t.getClass().getName())) return true;
+            if (t instanceof java.io.IOException) {
+                String msg = t.getMessage();
+                if (msg != null && (msg.contains("Broken pipe") || msg.contains("Connection reset by peer"))) return true;
+            }
+        }
+        return false;
     }
 }
