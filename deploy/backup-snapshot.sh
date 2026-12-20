@@ -14,9 +14,12 @@ for f in timetable.bin bus_stops.csv; do
   fi
 done
 
-# 오래된 백업 정리(파일별 최근 KEEP개 유지)
+# 오래된 백업 정리(파일별 최근 KEEP개 유지).
+# 수정시각(ls -t)이 아니라 이름 속 타임스탬프(YYYYmmdd-HHMMSS, 사전순 = 시간순)로 정렬한다.
+# cp -p 가 원본 수정시각을 그대로 옮겨 사본끼리 시각이 같아지면, ls -t 가 이름순으로 기울어
+# 방금 만든 사본이 맨 뒤로 가서 바로 지워졌다.
 for base in timetable bus_stops.csv; do
-  ls -1t "$DEST/${base}".*.bak 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f
+  ls -1 "$DEST/${base}".*.bak 2>/dev/null | LC_ALL=C sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -f
 done
 echo "[backup] $STAMP → $DEST (최근 ${KEEP}개 유지)"
 ls -lh "$DEST" 2>/dev/null | tail -n +2
