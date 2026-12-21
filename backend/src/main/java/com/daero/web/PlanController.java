@@ -377,7 +377,7 @@ public class PlanController {
         m.put("modes", r.legs().stream().map(RaptorRouter.Leg::mode).filter(x -> !"WALK".equals(x)).distinct().toList());
         List<Map<String, Object>> legs = new ArrayList<>();
         int railFare = 0;
-        boolean railAll = true, anyRail = false;
+        boolean railAll = true, anyRail = false, notRunning = false;
         for (RaptorRouter.Leg l : r.legs()) {
             Map<String, Object> lm = new LinkedHashMap<>();
             lm.put("mode", l.mode());
@@ -392,6 +392,7 @@ public class PlanController {
                 anyRail = true;
                 int f = railLeg(lm, l, day);
                 if (f > 0) railFare += f; else railAll = false;
+                if (lm.containsKey("trainCheck")) notRunning = true;
             }
             Integer fi = tt.stopIndex.get(l.fromStopId()), ti = tt.stopIndex.get(l.toStopId());
             if (fi != null) { lm.put("fromLat", tt.lat[fi]); lm.put("fromLon", tt.lon[fi]); }
@@ -409,7 +410,9 @@ public class PlanController {
                 m.put("railFareKrw", railFare);
                 m.put("fareNote", "철도는 그날 열차의 어른 운임(TAGO), 버스·지하철은 통합요금 근사예요");
             } else {
-                m.put("fareNote", "철도 운임을 확인하지 못해 버스·지하철 근사만 넣었어요");
+                m.put("fareNote", notRunning
+                        ? "그날 다니지 않는 열차가 있어 철도 운임은 빼고 버스·지하철 근사만 넣었어요"
+                        : "철도 운임을 확인하지 못해 버스·지하철 근사만 넣었어요");
             }
         }
         m.put("legs", legs);
