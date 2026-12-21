@@ -74,7 +74,7 @@ Base URL: `https://daero.duckdns.org` (공개 서버) · 자가호스팅은 `htt
 **경로 응답의 실시간 부착**: 추천 경로의 첫 대중교통이 버스면 그 leg 에 `realtimeMin`·`realtimeSec`·`realtimeStopsLeft` 를 붙여요.
 - 서울(도시코드 11)은 서울시 버스도착 API(`SEOUL_BUS_KEY`), 그 밖은 TAGO.
 - 요청 출발 시각이 **지금 ±30분 안일 때만** 붙여요. 미래·과거 조회에는 붙이지 않아요.
-- 0.9초 안에 못 받으면 실시간 없이 응답해요. 원본이 연속 5번 실패하면 60초 동안 부르지 않아요.
+- 1.5초 안에 못 받으면 실시간 없이 응답해요(2026-12-21 0.9초 → 1.5초: 시도의 45%가 0.9초를 넘겨 빠졌어요). 원본이 연속 5번 실패하면 60초 동안 부르지 않아요.
 ### `GET /api/gtfs/stats` · `GET /api/gtfs/timetable` — 적재/빌드 상태
 `stats` 에는 `realtime`(조회·성공·버스 없음·정류장 모름·실패·늦음·차단 수, 기동 후 누적), `railFare`(열차 조회·맞춤·그날 없음), `planCache`(크기·적중),
 `dayTypes`(요일별 패턴 유무)·`holidays`(아는 공휴일 수)가 들어 있어요. `timetable` 의 `patternsByDays` 는 평일만·토요일만·휴일만·모든 요일 패턴 수예요.

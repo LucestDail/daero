@@ -8,6 +8,7 @@
 #
 # 종료 코드: 0 정상 · 1 주의 · 2 문제 → 나중에 타이머·알림에 그대로 물릴 수 있다.
 # 설정(환경변수): DAERO_URL · DAERO_SSH(user@host) · DAERO_SSH_KEY
+import glob
 import argparse
 import gzip
 import json
@@ -42,7 +43,7 @@ CERT_FAIL_DAYS = 7
 MEM_AVAIL_WARN_MB = 200
 DISK_WARN_PCT, DISK_FAIL_PCT = 85, 95
 BACKUP_WARN_DAYS = 8          # 주간 크론(일 04:00 UTC)
-REALTIME_FAIL_MIN, REALTIME_FAIL_RATIO = 20, 0.5  # 평소 TAGO 시간초과 실패가 하루 50~60건(실시간 요청의 ~20%)
+REALTIME_FAIL_MIN, REALTIME_FAIL_RATIO = 20, 0.5  # TAGO 시간초과는 12월 하루 22~360건(경로 요청이 늘며 같이 늘어요)
 
 ENDPOINTS = [  # (접두어, 이름) — 긴 접두어 먼저
     ("/api/plan/coords", "경로"), ("/api/plan/search", "검색"), ("/api/plan/near", "주변"),
@@ -122,7 +123,8 @@ def scan_access_logs(cutoff, own_host):
                     continue
                 newest_in_file = max(newest_in_file, ts)
                 oldest = ts if oldest is None else min(oldest, ts)
-                if ts < cutoff or ua.startswith("daero-report"):
+                # 내 감시(daero-report 탐침, 홈랩 oshtop 1분 점검)는 사용량에서 빼요(2026-12-21: 7일 «상태» 14,754건이 거의 oshtop 이었어요)
+                if ts < cutoff or ua.startswith("daero-report") or ua.startswith("oshtop"):
                     continue
                 parts = request.split(" ")
                 req_path = parts[1].split("?", 1)[0] if len(parts) >= 2 else ""
@@ -231,6 +233,13 @@ def collect(hours):
             stamps = re.findall(r"\[backup\] (\d{8}-\d{6})", f.read())
         if stamps:
             out["backup_last"] = datetime.strptime(stamps[-1], "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc).timestamp()
+    # 백업은 «돌았다»만이 아니라 최신 사본이 언제 것인지 봐요(12-20 평가: 새 사본이 바로 지워지던 문제)
+    out["backup_newest"] = None
+    for f in glob.glob(os.path.join(SERVER_HOME, "backup", "timetable.*.bak")):
+        m = re.search(r"timetable\.(\d{8}-\d{6})\.bak$", f)
+        if m:
+            t = datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc).timestamp()
+            out["backup_newest"] = max(out["backup_newest"] or 0, t)
     snap = os.path.join(SERVER_HOME, "data", "timetable.bin")
     out["snapshot_mtime"] = os.path.getmtime(snap) if os.path.exists(snap) else None
 
@@ -338,6 +347,10 @@ def judge(ext, route, rem, rem_err):
         warn.append("백업 기록을 찾지 못했어요")
     elif (rem["now"] - rem["backup_last"]) / 86400 > BACKUP_WARN_DAYS:
         warn.append(f"주간 백업이 {(rem['now'] - rem['backup_last']) / 86400:.0f}일째 돌지 않았어요")
+    if rem.get("backup_newest") is None:
+        warn.append("시각표 백업 사본이 없어요")
+    elif (rem["now"] - rem["backup_newest"]) / 86400 > BACKUP_WARN_DAYS:
+        warn.append(f"가장 새 시각표 백업 사본이 {(rem['now'] - rem['backup_newest']) / 86400:.0f}일 전 것이에요")
 
     acc = rem["access"]
     st = acc["by_status"]
@@ -393,7 +406,8 @@ def render(hours, ext, route, rem, rem_err):
             row("daero 프로세스", f"{mb(p.get('VmRSS', 0))} · 스왑 {mb(p.get('VmSwap', 0))}")
         row("부하", f"{rem['load']:.2f} ({rem['cpus']}코어)")
         row("디스크", f"{rem['disk']['used_pct']:.0f}% 사용 · 여유 {rem['disk']['free_gb']:.0f}GB")
-        row("백업", kst(rem["backup_last"]) + " 실행" if rem["backup_last"] else "기록 없음")
+        row("백업", (kst(rem["backup_last"]) + " 실행" if rem["backup_last"] else "기록 없음")
+            + (" · 최신 사본 " + kst(rem["backup_newest"]) if rem.get("backup_newest") else " · 사본 없음"))
         if rem["snapshot_mtime"]:
             row("시각표 스냅샷", kst(rem["snapshot_mtime"], "%Y-%m-%d") + " 빌드")
 

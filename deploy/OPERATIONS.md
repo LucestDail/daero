@@ -20,7 +20,7 @@
 
 ## 동작 요약 (2026-12-20 기준)
 - **경로 캐시**: 같은 질의(좌표 소수 4자리·출발 분·대안 수)는 3분, 최대 1,000개. `daero.plan-cache.*`. 1,000개가 차도 힙 +10MB 안쪽(실측).
-- **실시간 부착**: 풀 4개·대기열 32, 0.9초 기다림, 요청 시각이 지금 ±30분일 때만, 원본별 연속 5번 실패면 60초 쉼. `daero.realtime.*`.
+- **실시간 부착**: 풀 4개·대기열 32, 1.5초 기다림(12-21 0.9초에서 올림), 요청 시각이 지금 ±30분일 때만, 원본별 연속 5번 실패면 60초 쉼. `daero.realtime.*`.
 - **서울 실시간**: 정류장 CSV 의 4자리 서울 번호에 0을 채워 5자리로 불러요(전에는 서울 정류장 27%가 조용히 빠졌어요).
   서울 API 의 `headerCd` 로 실패(WARN)·정류장 모름(INFO, 10분 캐시)·버스 없음(DEBUG)을 나눠 남겨요.
 - **집계**: `/api/gtfs/stats` 의 `realtime`(attempts·ok·noArrivals·notFound·failed·attached·late·rejected·breakerSkipped·outsideWindow)과 `planCache`(hits·misses·size). 기동 후 누적이에요.

@@ -63,7 +63,7 @@ public class RealtimeEnricher {
     public RealtimeEnricher(TagoStopIndex stops, TagoClient tago, SeoulBusClient seoul,
                             @Value("${daero.realtime.threads:4}") int threads,
                             @Value("${daero.realtime.queue:32}") int queue,
-                            @Value("${daero.realtime.wait-ms:900}") long waitMs,
+                            @Value("${daero.realtime.wait-ms:1500}") long waitMs,
                             @Value("${daero.realtime.window-min:30}") int windowMin,
                             @Value("${daero.realtime.breaker-failures:5}") int breakerFailures,
                             @Value("${daero.realtime.breaker-open-ms:60000}") long breakerOpenMs) {
