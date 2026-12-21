@@ -86,6 +86,23 @@ class RaptorRouterTest {
     }
 
     @Test
+    void 운행별_요일로_버스_주말_감회를_가린다() throws Exception {
+        // 버스 T_BUS_1 을 월~토만 다니게(휴일 감회) 바꿔도 패턴은 그대로이고, 휴일엔 그 운행을 타지 않는다
+        String mini = Paths.get(getClass().getResource("/mini-gtfs").toURI()).toString();
+        String bus = Paths.get(getClass().getResource("/mini-overlay-bus").toURI()).toString();
+        GtfsLoader loader = new GtfsLoader(mini, "", bus);
+        loader.loadOnStartup();
+        TimetableBuilder builder = new TimetableBuilder(loader, "");
+        builder.build();
+        Timetable t = builder.getTimetable();
+        RaptorRouter r = new RaptorRouter(builder);
+        int[] src = {t.stopIndex.get("S1")}, dst = {t.stopIndex.get("S3")}, z = {0};
+        assertThat(t.nPatterns).isEqualTo(tt.nPatterns);
+        assertThat(r.query(src, z, dst, z, DEPART_0750, Timetable.DAY_SATURDAY).found()).isTrue();
+        assertThat(r.query(src, z, dst, z, DEPART_0750, Timetable.DAY_HOLIDAY).found()).isFalse();
+    }
+
+    @Test
     void 스냅샷은_운행일을_지키고_옛_판도_읽는다() throws Exception {
         String mini = Paths.get(getClass().getResource("/mini-gtfs").toURI()).toString();
         String overlay = Paths.get(getClass().getResource("/mini-overlay").toURI()).toString();
@@ -98,6 +115,7 @@ class RaptorRouterTest {
             TimetableIO.save(builder.getTimetable(), bin);
             Timetable back = TimetableIO.load(bin);
             assertThat(back.patternDays).containsExactly(builder.getTimetable().patternDays);
+            assertThat(back.tripDays).containsExactly(builder.getTimetable().tripDays);
             assertThat(back.hasDayTypes()).isTrue();
         } finally {
             java.nio.file.Files.deleteIfExists(bin);

@@ -200,7 +200,7 @@ public class RaptorRouter {
                         }
                     }
                     if (prev[stop] != INF) {
-                        int nt = earliestTrip(tt, base, L, T, i, prev[stop]);
+                        int nt = earliestTrip(tt, base, L, T, i, prev[stop], p, day);
                         if (nt != -1 && (trip == -1 || nt < trip)) { trip = nt; boardPos = i; boardStop = stop; }
                     }
                 }
@@ -284,7 +284,8 @@ public class RaptorRouter {
         return out;
     }
 
-    private int earliestTrip(Timetable tt, int base, int L, int T, int i, int time) {
+    /** stop i 에서 time 이후 떠나는 첫 운행 중 day 에 다니는 것. 없으면 -1. */
+    private int earliestTrip(Timetable tt, int base, int L, int T, int i, int time, int p, int day) {
         int lo = 0, hi = T - 1, res = -1;
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
@@ -292,6 +293,8 @@ public class RaptorRouter {
             if (d >= time) { res = mid; hi = mid - 1; }
             else lo = mid + 1;
         }
-        return res;
+        if (res < 0) return -1;
+        while (res < T && !tt.tripRunsOn(p, res, day)) res++; // 그날 안 다니는 운행(버스 주말 감회 등)은 건너뜀
+        return res < T ? res : -1;
     }
 }

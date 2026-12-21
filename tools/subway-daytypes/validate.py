@@ -37,10 +37,13 @@ def wait_err(model, truth):
         a = bisect.bisect_left(model, m); b = bisect.bisect_left(truth, m)
         if a < len(model) and b < len(truth): errs.append(abs((model[a] - m) - (truth[b] - m)))
     return sum(errs) / len(errs) / 60 if errs else None
-val = json.load(open(VAL))
+val = {}
+for f in VAL.split(','): val.update(json.load(open(f)))
 want = {'MTRS12239': '홍대입구(2호선)', 'MTRS14433': '사당(4호선)', 'MTRKR1P155': '수원', 'MTRS990915': '여의도(9호선)',
-        'MTRDG10130': '반월당(대구1호선)', 'MTRBS20203': '해운대', 'MTRS152541': '왕십리(5호선)', 'MTRS182827': '모란(8호선)'}
+        'MTRDG10130': '반월당(대구1호선)', 'MTRBS20203': '해운대', 'MTRS152541': '왕십리(5호선)', 'MTRS182827': '모란(8호선)',
+        'MTRS990922': '신반포', 'MTRS99928': '삼성중앙', 'MTRS172715': '노원(7호선)', 'MTRS172729': '건대입구(7호선)'}
 for sid, nm in want.items():
+    if sid not in val: continue
     stops = [s for s, n in names.items() if n == nm and s.startswith('RS_ACC1')]
     if not stops: stops = [s for s, n in names.items() if n.startswith(nm.split('(')[0]) and s.startswith('RS_ACC1')]
     for ud in ('U', 'D'):

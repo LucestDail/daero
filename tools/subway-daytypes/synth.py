@@ -44,8 +44,52 @@ def family(t):
 
 fam_trips = collections.defaultdict(list)
 for t in rows: fam_trips[family(t)].append(t)
+
+# 6호선: KTDB 운행이 봉화산·신내 → 응암 순환 → 봉화산·신내 왕복이라 기준역(돌곶이)을 반대 방향으로 두 번 지나요.
+# 순환 끝(두 번째 응암)에서 서쪽행(W, 순환 포함)·동쪽행(E) 반쪽 운행으로 나눠 따로 맞춰요. 반쪽 id 는 «원래#W·#E».
+# 토·휴일 운행도 반쪽으로 만들어요 — 순환에서 동쪽으로 계속 가는 사람은 응암에서 갈아타요(평일은 원래 운행 그대로)
+EUNGAM = 'RS_ACC1_S-1-2611'
+SIX = ('1', '06', '0')
+if SIX in fam_trips:
+    for t in fam_trips.pop(SIX):
+        idx = [i for i, x in enumerate(rows[t]) if x[1] == EUNGAM]
+        if len(idx) < 2:
+            continue
+        rows[t + '#W'] = rows[t][:idx[1] + 1]
+        rows[t + '#E'] = rows[t][idx[1]:]
+        fam_trips[('1', '06', 'W')].append(t + '#W')
+        fam_trips[('1', '06', 'E')].append(t + '#E')
 plan = json.load(open(PLAN))
-tt = json.load(open(TT))
+for p in [p for p in plan if (p['region'], p['line'], p['dir']) == ('1', '06', '0')]:
+    plan.remove(p)
+    for d in ('W', 'E'):
+        plan.append(dict(p, dir=d))
+tt = {}
+for f in TT.split(','):  # 여러 시간표 파일(TAGO, 서울교통공사 SM:역)을 합쳐 읽어요
+    tt.update(json.load(open(f)))
+
+# 기준역을 손으로 정한 묶음(2026-12-21)
+# - 2호선 성수·신정지선: TAGO 에 지선 역 시간표가 없어 서울교통공사 열차시간표(SM:역, fetch_sm.py)를 써요
+# - 9호선: 일반열차만 서는 언주의 휴일 189편 = 고속터미널 휴일 전체 189편이라 휴일엔 급행이 없어요(급행은 평일만).
+#   언주 기준역으로 일반열차 토·휴일 운행을 만들고, 급행은 평일만 다니게 해요.
+#   KTDB 9호선 일반열차 시각은 TAGO 와 ±90초 안 53~73/125 회만 맞아요(2025-03 뒤 시간표 개정으로 봐요) → 기준 0.4
+SPECIAL = {
+    ('1', '02', 'I'): [{'stop': 'RS_ACC1_S-1-0244', 'name': '용답', 'tagoId': 'SM:용답'},
+                       {'stop': 'RS_ACC1_S-1-0248', 'name': '양천구청', 'tagoId': 'SM:양천구청'},
+                       {'stop': 'RS_ACC1_S-1-0222', 'name': '강남(2호선)', 'tagoId': 'MTRS12222'}],
+    ('1', '09', 'D'): [{'stop': 'RS_ACC1_S-1-4126', 'name': '언주', 'tagoId': 'MTRS99926', 'minScore': 0.4},
+                       {'stop': 'RS_ACC1_S-1-4123', 'name': '고속터미널(9호선)', 'tagoId': 'MTRS990923', 'weekdayOnly': True}],
+}
+SPECIAL[('1', '02', 'O')] = SPECIAL[('1', '02', 'I')]
+# 신정지선 내선은 양천구청 평일 내선을 끝내 못 받아(원천 502·빈 응답) 이웃 신정네거리로 해요
+SPECIAL[('1', '02', 'I')] = [SPECIAL[('1', '02', 'I')][0],
+                             {'stop': 'RS_ACC1_S-1-0249', 'name': '신정네거리', 'tagoId': 'SM:신정네거리'},
+                             SPECIAL[('1', '02', 'I')][2]]
+SPECIAL[('1', '09', 'U')] = SPECIAL[('1', '09', 'D')]
+for p in plan:
+    k = (p['region'], p['line'], p['dir'])
+    if k in SPECIAL and all(r['tagoId'] in tt for r in SPECIAL[k]):
+        p['refs'] = SPECIAL[k]
 
 def calibrate(W, P):
     """±90초 안 짝 수(두 포인터) / max(|W|,|P|), 짝이 된 P 위치"""
@@ -102,14 +146,20 @@ for p in plan:
         if not sat: sat, rec['satFrom'] = hol, 'HOL'
         # KTDB 가 평일 열차를 빠뜨린 묶음(7호선 하행은 16시 이후만 있어요): KTDB 운행은 TAGO 와 거의 다 맞는데
         # TAGO 가 1.3배 넘게 많으면, 짝이 없는 TAGO 평일 출발을 같은 행선지 운행 모양으로 채워요.
-        fill = sc < 0.6 and len(P) and m / len(P) >= 0.8 and nW > 1.3 * len(P)
+        fill = sc < ref.get('minScore', 0.6) and len(P) and m / len(P) >= 0.8 and nW > 1.3 * len(P)
         if fill: rec['fillPrecision'] = round(m / len(P), 3)
-        if (sc < 0.6 and not fill) or not hol:
+        if ref.get('weekdayOnly'):  # 평일만 다니는 계통(9호선 급행): 남은 운행을 평일로만 두고 새로 만들지 않아요
+            assigned.update(mine)
+            for t in mine: override[t.split('#')[0]] = 'WK'
+            rec['weekdayOnly'] = True
+            report.append(rec); print(rec); continue
+        thr = ref.get('minScore', 0.6)
+        if (sc < thr and not fill) or not hol:
             rec['skip'] = 'low score' if sc < 0.6 else 'no holiday data'
             report.append(rec); print(rec); continue
         assigned.update(mine)
         mine_set = set(mine)
-        for t in mine: override[t] = 'WK'
+        for t in mine: override[t.split('#')[0]] = 'WK'
         pass_idx = collections.defaultdict(list)
         for t in mine: pass_idx[t] = departing(t)
         term = {t: norm(names[rows[t][-1][1]]) for t in mine}

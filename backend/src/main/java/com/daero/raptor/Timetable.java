@@ -32,7 +32,9 @@ public final class Timetable {
     public final int[] patternTimeOffset;   // [nPatterns+1] arr/dep 슬라이스 시작(정차 엔트리 단위)
     public final int[] arr;                 // 평면 도착초: patternTimeOffset[p] + t*L + i
     public final int[] dep;                 // 평면 출발초
-    public final int[] patternDays;         // 패턴이 다니는 날 묶음(DAY_* 비트 합). 요일 구분 없는 원본은 DAY_ALL
+    public final int[] patternDays;         // 패턴이 다니는 날 묶음(DAY_* 비트 합 = 운행들의 합). 요일 구분 없는 원본은 DAY_ALL
+    public final int[] patternTripOffset;   // [nPatterns+1] 운행(trip) 전역 번호 시작
+    public final byte[] tripDays;           // 운행마다 다니는 날(DAY_* 비트). 버스 주말 감회처럼 같은 패턴 안에서 갈려요
 
     // ── 운행일 비트 ─────────────────────────────────────────
     // 공휴일은 일요일과 같은 휴일 시각표를 써요(서울교통공사·TAGO 의 휴일 구분과 같음).
@@ -59,7 +61,7 @@ public final class Timetable {
               Map<String, Integer> stopIndex,
               int nPatterns, int[] patternStopOffset, int[] patternStops, int[] patternMode,
               String[] patternRouteName, int[] patternNumTrips, int[] patternTimeOffset, int[] arr, int[] dep,
-              int[] patternDays,
+              int[] patternDays, int[] patternTripOffset, byte[] tripDays,
               int[] stopPatOffset, int[] stopPatId, int[] stopPatPos,
               int[] transferOffset, int[] transferTarget, int[] transferSec) {
         this.nStops = nStops; this.stopId = stopId; this.stopName = stopName;
@@ -71,6 +73,15 @@ public final class Timetable {
         this.arr = arr; this.dep = dep;
         if (patternDays == null) { patternDays = new int[nPatterns]; java.util.Arrays.fill(patternDays, DAY_ALL); }
         this.patternDays = patternDays;
+        if (patternTripOffset == null || tripDays == null) { // 옛 스냅샷: 운행 요일은 패턴 요일 그대로
+            patternTripOffset = new int[nPatterns + 1];
+            for (int p = 0; p < nPatterns; p++) patternTripOffset[p + 1] = patternTripOffset[p] + patternNumTrips[p];
+            tripDays = new byte[patternTripOffset[nPatterns]];
+            for (int p = 0; p < nPatterns; p++)
+                java.util.Arrays.fill(tripDays, patternTripOffset[p], patternTripOffset[p + 1], (byte) patternDays[p]);
+        }
+        this.patternTripOffset = patternTripOffset;
+        this.tripDays = tripDays;
         this.stopPatOffset = stopPatOffset; this.stopPatId = stopPatId; this.stopPatPos = stopPatPos;
         this.transferOffset = transferOffset; this.transferTarget = transferTarget; this.transferSec = transferSec;
         this.grid = buildGrid(nStops, lat, lon);
@@ -100,9 +111,15 @@ public final class Timetable {
         return (patternDays[p] & day) != 0;
     }
 
+    /** 패턴 p 의 t 번째 운행이 day 에 다니는지. */
+    public boolean tripRunsOn(int p, int t, int day) {
+        return (tripDays[patternTripOffset[p] + t] & day) != 0;
+    }
+
     /** 요일 구분이 있는 패턴(평일·토·휴일 중 일부만)이 하나라도 있는지. */
     public boolean hasDayTypes() {
         for (int d : patternDays) if (d != DAY_ALL) return true;
+        for (byte d : tripDays) if (d != DAY_ALL) return true;
         return false;
     }
 

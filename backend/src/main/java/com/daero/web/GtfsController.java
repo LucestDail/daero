@@ -81,6 +81,9 @@ public class GtfsController {
             Map<String, Integer> byDays = new LinkedHashMap<>();
             for (int p = 0; p < t.nPatterns; p++) byDays.merge(daysName(t.patternDays[p]), 1, Integer::sum);
             m.put("patternsByDays", byDays);
+            Map<String, Integer> tripsByDays = new LinkedHashMap<>();
+            for (byte d : t.tripDays) tripsByDays.merge(daysName(d), 1, Integer::sum);
+            m.put("tripsByDays", tripsByDays);
         }
         return m;
     }

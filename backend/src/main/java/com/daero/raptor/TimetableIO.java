@@ -15,7 +15,8 @@ public final class TimetableIO {
 
     private static final int MAGIC = 0xDAE50001;
     // 2: 패턴별 운행일(patternDays)을 dep 뒤에 더했어요(2026-12-21). 1 도 읽어요(모든 요일).
-    private static final int VERSION = 2;
+    // 3: 운행별 요일(patternTripOffset, tripDays)을 그 뒤에 더했어요(2026-12-21, 버스 주말 감회). 2 도 읽어요.
+    private static final int VERSION = 3;
 
     private TimetableIO() {}
 
@@ -42,6 +43,9 @@ public final class TimetableIO {
             writeInts(o, tt.arr);
             writeInts(o, tt.dep);
             writeInts(o, tt.patternDays);
+            writeInts(o, tt.patternTripOffset);
+            o.writeInt(tt.tripDays.length);
+            o.write(tt.tripDays);
 
             writeInts(o, tt.stopPatOffset);
             writeInts(o, tt.stopPatId);
@@ -58,7 +62,7 @@ public final class TimetableIO {
                 new BufferedInputStream(Files.newInputStream(path), 1 << 20))) {
             if (in.readInt() != MAGIC) throw new IOException("잘못된 파일(매직 불일치)");
             int ver = in.readInt();
-            if (ver != 1 && ver != VERSION) throw new IOException("버전 불일치: " + ver);
+            if (ver < 1 || ver > VERSION) throw new IOException("버전 불일치: " + ver);
 
             int nStops = in.readInt();
             String[] stopId = readStrs(in, nStops);
@@ -76,6 +80,13 @@ public final class TimetableIO {
             int[] arr = readInts(in);
             int[] dep = readInts(in);
             int[] patternDays = ver >= 2 ? readInts(in) : null;
+            int[] patternTripOffset = null;
+            byte[] tripDays = null;
+            if (ver >= 3) {
+                patternTripOffset = readInts(in);
+                tripDays = new byte[in.readInt()];
+                in.readFully(tripDays);
+            }
 
             int[] stopPatOffset = readInts(in);
             int[] stopPatId = readInts(in);
@@ -91,7 +102,7 @@ public final class TimetableIO {
 
             return new Timetable(nStops, stopId, stopName, lat, lon, stopIndex,
                     nPatterns, patternStopOffset, patternStops, patternMode, patternRouteName,
-                    patternNumTrips, patternTimeOffset, arr, dep, patternDays,
+                    patternNumTrips, patternTimeOffset, arr, dep, patternDays, patternTripOffset, tripDays,
                     stopPatOffset, stopPatId, stopPatPos,
                     transferOffset, transferTarget, transferSec);
         }

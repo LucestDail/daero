@@ -100,7 +100,7 @@ public class TimetableBuilder {
         List<int[]> patStops = new ArrayList<>();         // 패턴별 정류장 인덱스열
         List<Integer> patMode = new ArrayList<>();
         List<String> patRouteName = new ArrayList<>();    // 패턴별 대표 노선명
-        List<List<int[]>> patTrips = new ArrayList<>();   // 패턴별 trip 시각열(int[2L]: [0..L)=arr,[L..2L)=dep)
+        List<List<int[]>> patTrips = new ArrayList<>();   // 패턴별 trip 시각열(int[2L+1]: [0..L)=arr,[L..2L)=dep,[2L]=요일)
         List<Integer> patDays = new ArrayList<>();        // 패턴별 운행일 비트(Timetable.DAY_*)
         Map<String, Integer> serviceDays = new HashMap<>();
         for (var c : feed.calendars().values()) serviceDays.put(c.serviceId(), daysOf(c));
@@ -112,7 +112,7 @@ public class TimetableBuilder {
             if (L < 2) continue; // 정차 1개 이하는 경로에 무의미
 
             int[] stopsSeq = new int[L];
-            int[] times = new int[2 * L];
+            int[] times = new int[2 * L + 1];
             StringBuilder key = new StringBuilder(L * 7);
             for (int i = 0; i < L; i++) {
                 StopTime st = sts.get(i);
@@ -128,7 +128,11 @@ public class TimetableBuilder {
             int mode = modeOf(feed, e.getKey());
             var trip = feed.trips().get(e.getKey());
             int days = trip == null ? Timetable.DAY_ALL : serviceDays.getOrDefault(trip.serviceId(), Timetable.DAY_ALL);
-            key.append('#').append(mode).append('@').append(days); // 다니는 날이 다르면 다른 패턴(같은 날끼리만 앞지르기 없음)
+            // 평일에 다니지 않는 운행(덧붙인 토·휴일 도시철도)만 따로 패턴을 만들어요. 시각을 새로 만든 운행이라
+            // 원본과 섞으면 앞지르기가 생길 수 있어요. 원본 시각 그대로인 운행(버스 주말 감회, 평일만으로 바꾼 운행)은
+            // 같은 패턴에 두고 운행별 요일(tripDays)로 가려요 — 패턴 수가 늘지 않아요.
+            key.append('#').append(mode);
+            if ((days & Timetable.DAY_WEEKDAY) == 0) key.append('@').append(days);
             String k = key.toString();
             Integer pid = patternId.get(k);
             if (pid == null) {
@@ -138,8 +142,10 @@ public class TimetableBuilder {
                 patMode.add(mode);
                 patRouteName.add(routeNameOf(feed, e.getKey()));
                 patTrips.add(new ArrayList<>());
-                patDays.add(days);
+                patDays.add(0);
             }
+            times[2 * L] = days;
+            patDays.set(pid, patDays.get(pid) | days);
             patTrips.get(pid).add(times);
         }
         int nPatterns = patStops.size();
@@ -152,6 +158,7 @@ public class TimetableBuilder {
         int[] patternNumTrips = new int[nPatterns];
         int[] patternTimeOffset = new int[nPatterns + 1];
         int[] patternDays = new int[nPatterns];
+        int[] patternTripOffset = new int[nPatterns + 1];
         long totalStops = 0, totalTimes = 0;
         for (int p = 0; p < nPatterns; p++) {
             int L = patStops.get(p).length;
@@ -161,12 +168,14 @@ public class TimetableBuilder {
             patternMode[p] = patMode.get(p);
             patternNumTrips[p] = T;
             patternDays[p] = patDays.get(p);
+            patternTripOffset[p + 1] = patternTripOffset[p] + T;
             totalStops += L;
             totalTimes += (long) L * T;
         }
         int[] patternStops = new int[(int) totalStops];
         int[] arr = new int[(int) totalTimes];
         int[] dep = new int[(int) totalTimes];
+        byte[] tripDays = new byte[patternTripOffset[nPatterns]];
         for (int p = 0; p < nPatterns; p++) {
             int L = patStops.get(p).length;
             System.arraycopy(patStops.get(p), 0, patternStops, patternStopOffset[p], L);
@@ -176,6 +185,7 @@ public class TimetableBuilder {
             int base = patternTimeOffset[p];
             for (int t = 0; t < trips.size(); t++) {
                 int[] tm = trips.get(t);
+                tripDays[patternTripOffset[p] + t] = (byte) tm[2 * L];
                 for (int i = 0; i < L; i++) {
                     arr[base + t * L + i] = tm[i];
                     dep[base + t * L + i] = tm[L + i];
@@ -209,7 +219,7 @@ public class TimetableBuilder {
 
         this.timetable = new Timetable(nStops, stopId, stopName, lat, lon, stopIndex,
                 nPatterns, patternStopOffset, patternStops, patternMode, patternRouteName, patternNumTrips,
-                patternTimeOffset, arr, dep, patternDays, stopPatOffset, stopPatId, stopPatPos,
+                patternTimeOffset, arr, dep, patternDays, patternTripOffset, tripDays, stopPatOffset, stopPatId, stopPatPos,
                 tf[0], tf[1], tf[2]);
         this.buildMs = System.currentTimeMillis() - t0;
         log.info("[timetable] 빌드 완료 ({}ms): patterns={}, 정차엔트리={}, 환승={}",
