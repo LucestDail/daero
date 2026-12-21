@@ -1,0 +1,2 @@
+trip_id,service_id
+T_SUB_1,WK

@@ -101,6 +101,9 @@ public class TimetableBuilder {
         List<Integer> patMode = new ArrayList<>();
         List<String> patRouteName = new ArrayList<>();    // 패턴별 대표 노선명
         List<List<int[]>> patTrips = new ArrayList<>();   // 패턴별 trip 시각열(int[2L]: [0..L)=arr,[L..2L)=dep)
+        List<Integer> patDays = new ArrayList<>();        // 패턴별 운행일 비트(Timetable.DAY_*)
+        Map<String, Integer> serviceDays = new HashMap<>();
+        for (var c : feed.calendars().values()) serviceDays.put(c.serviceId(), daysOf(c));
 
         for (var e : byTrip.entrySet()) {
             List<StopTime> sts = e.getValue();
@@ -123,7 +126,9 @@ public class TimetableBuilder {
             if (stopsSeq == null) continue;
 
             int mode = modeOf(feed, e.getKey());
-            key.append('#').append(mode);
+            var trip = feed.trips().get(e.getKey());
+            int days = trip == null ? Timetable.DAY_ALL : serviceDays.getOrDefault(trip.serviceId(), Timetable.DAY_ALL);
+            key.append('#').append(mode).append('@').append(days); // 다니는 날이 다르면 다른 패턴(같은 날끼리만 앞지르기 없음)
             String k = key.toString();
             Integer pid = patternId.get(k);
             if (pid == null) {
@@ -133,6 +138,7 @@ public class TimetableBuilder {
                 patMode.add(mode);
                 patRouteName.add(routeNameOf(feed, e.getKey()));
                 patTrips.add(new ArrayList<>());
+                patDays.add(days);
             }
             patTrips.get(pid).add(times);
         }
@@ -145,6 +151,7 @@ public class TimetableBuilder {
         String[] patternRouteName = patRouteName.toArray(new String[0]);
         int[] patternNumTrips = new int[nPatterns];
         int[] patternTimeOffset = new int[nPatterns + 1];
+        int[] patternDays = new int[nPatterns];
         long totalStops = 0, totalTimes = 0;
         for (int p = 0; p < nPatterns; p++) {
             int L = patStops.get(p).length;
@@ -153,6 +160,7 @@ public class TimetableBuilder {
             patternTimeOffset[p + 1] = patternTimeOffset[p] + L * T;
             patternMode[p] = patMode.get(p);
             patternNumTrips[p] = T;
+            patternDays[p] = patDays.get(p);
             totalStops += L;
             totalTimes += (long) L * T;
         }
@@ -201,7 +209,7 @@ public class TimetableBuilder {
 
         this.timetable = new Timetable(nStops, stopId, stopName, lat, lon, stopIndex,
                 nPatterns, patternStopOffset, patternStops, patternMode, patternRouteName, patternNumTrips,
-                patternTimeOffset, arr, dep, stopPatOffset, stopPatId, stopPatPos,
+                patternTimeOffset, arr, dep, patternDays, stopPatOffset, stopPatId, stopPatPos,
                 tf[0], tf[1], tf[2]);
         this.buildMs = System.currentTimeMillis() - t0;
         log.info("[timetable] 빌드 완료 ({}ms): patterns={}, 정차엔트리={}, 환승={}",
@@ -219,6 +227,23 @@ public class TimetableBuilder {
         // 3) 원본 GtfsFeed 해제 → 상주 메모리 절감(라우팅엔 Timetable만 필요).
         loader.releaseFeed();
         System.gc();
+    }
+
+    /**
+     * calendar 의 요일 → 운행일 비트. 월~금 중 하루라도 다니면 평일, 토요일, 일요일(= 공휴일 시각표).
+     * calendar_dates 의 날짜 예외는 요일 묶음으로 옮길 수 없어 쓰지 않는다(KTDB 원본에는 없다).
+     * 요일이 하나도 없으면(날짜 예외로만 정한 서비스) 버리지 않고 모든 요일로 둔다.
+     */
+    static int daysOf(com.daero.gtfs.model.ServiceCalendar c) {
+        int d = 0;
+        for (var w : c.days()) {
+            switch (w) {
+                case SATURDAY -> d |= Timetable.DAY_SATURDAY;
+                case SUNDAY -> d |= Timetable.DAY_HOLIDAY;
+                default -> d |= Timetable.DAY_WEEKDAY;
+            }
+        }
+        return d == 0 ? Timetable.DAY_ALL : d;
     }
 
     private int modeOf(GtfsFeed feed, String tripId) {

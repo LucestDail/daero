@@ -32,16 +32,20 @@ GTFS(zip/dir)
   (route_type이 비표준 — 버스=0 — 이라 접두어를 우선 사용)
 - 지하철역이 성겨(전국 도시철도) 접근 반경 1200m·도보환승 350m로 넉넉히.
 - 스냅샷은 연 단위(정적) → 실시간 지연 미반영. "예상 경로·소요시간" 용도.
+- 원본은 «평일 하루». 도시철도만 요일별 운행을 덧붙여요(`service_id` WK·SAT·HOL). 공휴일은 HOL(일요일) 시각표.
 
 ## 마일스톤
 - **M0~M6 완료**: GTFS 로더 → 컬럼형 Timetable → 다기준 RAPTOR(경로 복원·좌표 door-to-door·요금 근사·대안 경로) → Leaflet UI.
   - 규모: 전국 stops 22만·trips 37만·stop_times 2189만·패턴 3.3만. 적재 ~30초, 쿼리 ~100~200ms, 힙 ~2GB.
 - **M7 완료 — 배포·공개**: 실배포 **https://daero.duckdns.org** (Lightsail 2GB, systemd+nginx+Let's Encrypt, prebuild 스냅샷). Docker 이미지(멀티스테이지 + compose). 정류장 이름 검색 UI. 실시간 버스도착(TAGO/서울) 연동(`/api/realtime` + leg 부착). SEO(robots/sitemap/OG).
 - **M8 완료 — 완성도(운영제품화)**: 회귀 테스트(로더·RAPTOR·API 계약, `./mvnw test`), 전역 예외 처리 + 입력 검증, IP당 레이트리밋, 동시 경로탐색 게이트(CPU·메모리 보호), 헬스 워치독(자가복구), 백업/복구 절차([`deploy/OPERATIONS.md`](./deploy/OPERATIONS.md)), UX 에러·로딩 마감.
-- **후보(선택)**: 온프레미스 오프라인 지도(OSM mbtiles), shapes 실선형, 철도·항공 실요금, waynai 등 외부 서비스 연계.
+- **M9 완료(2026-12-21) — 날짜 반영**: `date` 인자·공휴일(특일 정보), 도시철도 요일별 시각표(TAGO 지하철역별 시간표로 토·휴일 운행 생성, [`tools/subway-daytypes`](./tools/subway-daytypes/README.md)),
+  철도 구간의 그날 열차·어른 운임(TAGO 열차정보)과 «그날 없는 열차» 내리기. 패턴에 운행일 비트(`patternDays`), 스냅샷 2판.
+- **후보(선택)**: 온프레미스 오프라인 지도(OSM mbtiles), shapes 실선형, 항공 실요금, 버스 요일별 배차(TAGO 노선정보 평일·토·일 배차간격), waynai 등 외부 서비스 연계.
 
 ## 알려진 한계 / 후속
-- 요금은 도시 통합요금 **근사**(철도·항공 실요금 미반영, 수도권 외 규칙 상이).
+- 요금은 도시 통합요금 **근사**(수도권 외 규칙 상이). 철도는 그날 열차 어른 운임(TAGO), 항공 실요금은 미반영.
+- 버스는 요일 구분이 없어 주말·공휴일에도 평일 배차로 안내해요(낙관적).
 - 경로선은 정류장 직선(GTFS shapes 없음 → 실제 선형 아님).
 - 버스 stop_times가 스케줄 기반(정체 미반영) → 버스가 도착시각상 낙관적일 수 있음. 실시간(TAGO/서울)은 추천 경로 첫 버스 leg에 보조 부착.
 - 쿼리당 라벨 배열(~40MB)은 **재사용 풀 + 동시 실행 게이트**로 관리(2vCPU 처리량 상한 자체는 코어 증설 필요).

@@ -32,12 +32,20 @@ public class GtfsLoader {
 
     private final String gtfsPath;
     private final String binPath;
+    private final String overlayPaths;
     private volatile GtfsFeed feed = GtfsFeed.empty();
 
+    @org.springframework.beans.factory.annotation.Autowired
     public GtfsLoader(@Value("${daero.gtfs.path:}") String gtfsPath,
-                      @Value("${daero.timetable.bin:}") String binPath) {
+                      @Value("${daero.timetable.bin:}") String binPath,
+                      @Value("${daero.gtfs.overlay:}") String overlayPaths) {
         this.gtfsPath = gtfsPath;
         this.binPath = binPath;
+        this.overlayPaths = overlayPaths;
+    }
+
+    public GtfsLoader(String gtfsPath, String binPath) {
+        this(gtfsPath, binPath, "");
     }
 
     public GtfsFeed getFeed() {
@@ -67,7 +75,14 @@ public class GtfsLoader {
         }
         try {
             long t0 = System.currentTimeMillis();
-            this.feed = load(path);
+            GtfsFeed f = load(path);
+            for (String o : overlayPaths == null ? new String[0] : overlayPaths.split(",")) {
+                if (o.isBlank()) continue;
+                Path op = Paths.get(o.trim());
+                if (!Files.exists(op)) { log.warn("[gtfs] 덧붙일 GTFS 없음: {} (건너뜀)", op.toAbsolutePath()); continue; }
+                f = overlay(f, op);
+            }
+            this.feed = f;
             log.info("[gtfs] 로드 완료 ({}ms): stops={}, routes={}, trips={}, stopTimes={}, calendars={}, transfers={}",
                     System.currentTimeMillis() - t0,
                     feed.stops().size(), feed.routes().size(), feed.trips().size(),
@@ -106,18 +121,7 @@ public class GtfsLoader {
                 if (id == null) return;
                 trips.put(id, new Trip(id, r.get("route_id"), r.get("service_id"), opt(r, "trip_headsign")));
             });
-            readEach(src, "stop_times.txt", r -> {
-                String tripId = r.get("trip_id");
-                String stopId = r.get("stop_id");
-                if (tripId == null || stopId == null) return;
-                int dep = parseTime(r.get("departure_time"));
-                int arr = parseTime(r.get("arrival_time"));
-                if (arr < 0) arr = dep;
-                if (dep < 0) dep = arr;
-                tripId = intern.computeIfAbsent(tripId, k -> k);
-                stopId = intern.computeIfAbsent(stopId, k -> k);
-                stopTimes.add(new StopTime(tripId, parseI(r.get("stop_sequence"), 0), stopId, arr, dep));
-            });
+            readStopTimes(src, stopTimes, intern);
             Map<String, ServiceCalendar> calendars = loadCalendars(src);
             readEach(src, "transfers.txt", r -> {
                 String from = r.get("from_stop_id");
@@ -127,6 +131,59 @@ public class GtfsLoader {
             });
 
             return new GtfsFeed(stops, routes, trips, stopTimes, calendars, transfers);
+        } finally {
+            src.close();
+        }
+    }
+
+    private void readStopTimes(Source src, List<StopTime> stopTimes, Map<String, String> intern) throws IOException {
+        readEach(src, "stop_times.txt", r -> {
+            String tripId = r.get("trip_id");
+            String stopId = r.get("stop_id");
+            if (tripId == null || stopId == null) return;
+            int dep = parseTime(r.get("departure_time"));
+            int arr = parseTime(r.get("arrival_time"));
+            if (arr < 0) arr = dep;
+            if (dep < 0) dep = arr;
+            tripId = intern.computeIfAbsent(tripId, k -> k);
+            stopId = intern.computeIfAbsent(stopId, k -> k);
+            stopTimes.add(new StopTime(tripId, parseI(r.get("stop_sequence"), 0), stopId, arr, dep));
+        });
+    }
+
+    /**
+     * 원본 피드 위에 덧붙이는 GTFS 조각(디렉토리 또는 zip)을 겹쳐 읽는다.
+     * calendar.txt·trips.txt·stop_times.txt 는 더하고, trip_service.txt(trip_id, service_id)는
+     * 이미 있는 운행의 service_id 를 바꾼다. 정류장·노선은 원본 것을 쓴다.
+     *
+     * <p>KTDB GTFS 는 «평일 하루» 시각표를 모든 요일로 적어 둔 것이라, 요일별 도시철도 운행을
+     * 덧붙이는 데 쓴다(tools/subway-daytypes 가 만든다).
+     */
+    public GtfsFeed overlay(GtfsFeed base, Path path) throws IOException {
+        Source src = Files.isDirectory(path) ? new DirSource(path) : new ZipSource(path);
+        try {
+            Map<String, Trip> trips = new HashMap<>(base.trips());
+            Map<String, ServiceCalendar> calendars = new HashMap<>(base.calendars());
+            calendars.putAll(loadCalendars(src));
+            int[] added = {0, 0};
+            readEach(src, "trips.txt", r -> {
+                String id = r.get("trip_id");
+                if (id == null) return;
+                trips.put(id, new Trip(id, r.get("route_id"), r.get("service_id"), opt(r, "trip_headsign")));
+                added[0]++;
+            });
+            readEach(src, "trip_service.txt", r -> {
+                Trip t = trips.get(r.get("trip_id"));
+                String sid = r.get("service_id");
+                if (t == null || sid == null) return;
+                trips.put(t.id(), new Trip(t.id(), t.routeId(), sid, t.headsign()));
+                added[1]++;
+            });
+            List<StopTime> stopTimes = base.stopTimes() instanceof ArrayList<StopTime> l ? l : new ArrayList<>(base.stopTimes());
+            int before = stopTimes.size();
+            readStopTimes(src, stopTimes, new HashMap<>(1 << 16));
+            log.info("[gtfs] 덧붙임 {}: 운행 +{}, 운행일 바꿈 {}, 정차 +{}", path.getFileName(), added[0], added[1], stopTimes.size() - before);
+            return new GtfsFeed(base.stops(), base.routes(), trips, stopTimes, calendars, base.transfers());
         } finally {
             src.close();
         }

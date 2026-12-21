@@ -195,4 +195,40 @@ class ApiContractTest {
         org.assertj.core.api.Assertions.assertThat(new ApiExceptionHandler().generic(abort)).isNull();
         org.assertj.core.api.Assertions.assertThat(ApiExceptionHandler.isClientAbort(new IllegalStateException("x"))).isFalse();
     }
+
+    @Test
+    void date_를_주면_그날_요일을_알려_준다() throws Exception {
+        mvc.perform(get("/api/plan").param("fromStop", "S1").param("toStop", "S3").param("time", "07:50").param("date", "2026-12-25"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.date").value("2026-12-25"))
+                .andExpect(jsonPath("$.dayType").value("holiday"))
+                .andExpect(jsonPath("$.day").value("기독탄신일"))
+                .andExpect(jsonPath("$.legs[0].fromStopId").value("S1"));
+        mvc.perform(get("/api/plan").param("fromStop", "S1").param("toStop", "S3").param("time", "07:50").param("date", "20261222"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dayType").value("weekday"))
+                .andExpect(jsonPath("$.timetableNote").doesNotExist());
+    }
+
+    @Test
+    void 잘못된_date_는_400() throws Exception {
+        mvc.perform(get("/api/plan").param("fromStop", "S1").param("toStop", "S3").param("date", "12월25일"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/plan").param("fromStop", "S1").param("toStop", "S3").param("date", "2031-01-01"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void 그날_없는_열차가_든_추천은_확인된_대안과_바꾼다() {
+        java.util.List<java.util.Map<String, Object>> opts = new java.util.ArrayList<>();
+        java.util.Map<String, Object> a = new java.util.LinkedHashMap<>(java.util.Map.of("tag", "추천",
+                "legs", java.util.List.of(java.util.Map.of("mode", "RAIL", "trainCheck", "그날 이 시각 열차가 없어요"))));
+        java.util.Map<String, Object> b = new java.util.LinkedHashMap<>(java.util.Map.of("tag", "환승 최소",
+                "legs", java.util.List.of(java.util.Map.of("mode", "RAIL", "trainNo", "13"))));
+        opts.add(a); opts.add(b);
+        PlanController.demoteNotRunning(opts);
+        org.assertj.core.api.Assertions.assertThat(opts.get(0)).isSameAs(b);
+        org.assertj.core.api.Assertions.assertThat(opts.get(0).get("tag")).isEqualTo("추천");
+        org.assertj.core.api.Assertions.assertThat(opts.get(1).get("tag")).isEqualTo("대안");
+    }
 }

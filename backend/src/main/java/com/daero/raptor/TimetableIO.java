@@ -14,7 +14,8 @@ import java.util.Map;
 public final class TimetableIO {
 
     private static final int MAGIC = 0xDAE50001;
-    private static final int VERSION = 1;
+    // 2: 패턴별 운행일(patternDays)을 dep 뒤에 더했어요(2026-12-21). 1 도 읽어요(모든 요일).
+    private static final int VERSION = 2;
 
     private TimetableIO() {}
 
@@ -40,6 +41,7 @@ public final class TimetableIO {
             writeInts(o, tt.patternTimeOffset);
             writeInts(o, tt.arr);
             writeInts(o, tt.dep);
+            writeInts(o, tt.patternDays);
 
             writeInts(o, tt.stopPatOffset);
             writeInts(o, tt.stopPatId);
@@ -56,7 +58,7 @@ public final class TimetableIO {
                 new BufferedInputStream(Files.newInputStream(path), 1 << 20))) {
             if (in.readInt() != MAGIC) throw new IOException("잘못된 파일(매직 불일치)");
             int ver = in.readInt();
-            if (ver != VERSION) throw new IOException("버전 불일치: " + ver);
+            if (ver != 1 && ver != VERSION) throw new IOException("버전 불일치: " + ver);
 
             int nStops = in.readInt();
             String[] stopId = readStrs(in, nStops);
@@ -73,6 +75,7 @@ public final class TimetableIO {
             int[] patternTimeOffset = readInts(in);
             int[] arr = readInts(in);
             int[] dep = readInts(in);
+            int[] patternDays = ver >= 2 ? readInts(in) : null;
 
             int[] stopPatOffset = readInts(in);
             int[] stopPatId = readInts(in);
@@ -88,7 +91,7 @@ public final class TimetableIO {
 
             return new Timetable(nStops, stopId, stopName, lat, lon, stopIndex,
                     nPatterns, patternStopOffset, patternStops, patternMode, patternRouteName,
-                    patternNumTrips, patternTimeOffset, arr, dep,
+                    patternNumTrips, patternTimeOffset, arr, dep, patternDays,
                     stopPatOffset, stopPatId, stopPatPos,
                     transferOffset, transferTarget, transferSec);
         }

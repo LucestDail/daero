@@ -31,10 +31,11 @@ Base URL: `https://daero.duckdns.org` (공개 서버) · 자가호스팅은 `htt
 | `fromLat`, `fromLon` | double | 출발 좌표 |
 | `toLat`, `toLon` | double | 도착 좌표 |
 | `time` | string | 출발 시각 `HH:MM` (미지정 시 현재 시각 KST) |
+| `date` | string | 출발 날짜 `YYYY-MM-DD` 또는 `YYYYMMDD` (미지정 시 오늘 KST, 2017~2030년). 평일·토요일·휴일(일요일·공휴일)을 가려요 |
 | `alternatives` | int | 대안 경로 수 0~10 (기본 1) |
 
 - 좌표는 소수 4자리(약 11m)로 반올림해서 계산해요.
-- **결과 캐시**: 같은 질의(반올림한 좌표, 출발 시각의 분, `alternatives`)는 3분 동안 저장한 결과로 답하고 `"cached": true` 를 붙여요.
+- **결과 캐시**: 같은 질의(반올림한 좌표, 출발 시각의 분, 날짜, `alternatives`)는 3분 동안 저장한 결과로 답하고 `"cached": true` 를 붙여요.
   실시간 도착(`realtimeMin`)은 캐시하지 않고 응답할 때마다 새로 붙여요.
 
 ```jsonc
@@ -54,9 +55,15 @@ Base URL: `https://daero.duckdns.org` (공개 서버) · 자가호스팅은 `htt
 ```
 - `mode`: `BUS` | `SUBWAY` | `RAIL` | `AIR` | `FERRY` | `WALK`
 - `options`: 트레이드오프가 다른 대안 경로 목록(추천·지하철철도 우선·환승 최소). 최상위 필드는 추천 경로와 동일(하위호환).
+- 날짜(2026-12-21~): `date`(조회 날짜), `day`(`평일`·`토요일`·`일요일`·공휴일 이름), `dayType`(`weekday`·`saturday`·`holiday`).
+  주말·공휴일이면 `timetableNote` 로 어떤 시각표를 썼는지 알려 줘요. 도시철도는 그날 시각표, 버스는 평일 시각표예요.
+- 대중교통 leg 에는 `fromStopId`·`toStopId` 가 있어요.
+- **철도 구간(`RAIL`)**: 그날 실제 열차(TAGO 열차정보)와 출발 시각(3분 안)으로 맞춰 `trainNo`·`trainGrade`·`fareKrw`(어른 운임)를 붙여요.
+  그 시각 열차가 그날 없으면 `trainCheck` 와 그 뒤 첫 열차 두 편(`nextTrains`)을 붙이고, 확인된 대안이 있으면 그것을 추천으로 올려요.
+  모든 철도 구간의 운임을 알면 `estimatedFareKrw` 에 더하고 `railFareKrw`·`fareNote` 를 붙여요. 3초 안에 못 받으면 빼고, 그 응답은 캐시하지 않아요.
 
 ### `GET /api/plan` — 정류장 ID 간 경로
-`fromStop`, `toStop`(정류장 ID), `time`. 응답은 위와 동일.
+`fromStop`, `toStop`(정류장 ID), `time`, `date`. 응답은 위와 동일.
 
 ### `GET /api/plan/search?q=이름&limit=20` — 정류장 검색
 ### `GET /api/plan/near?lat=&lon=&radius=800` — 좌표 근처 정류장(모드 접두어 포함)
@@ -69,7 +76,8 @@ Base URL: `https://daero.duckdns.org` (공개 서버) · 자가호스팅은 `htt
 - 요청 출발 시각이 **지금 ±30분 안일 때만** 붙여요. 미래·과거 조회에는 붙이지 않아요.
 - 0.9초 안에 못 받으면 실시간 없이 응답해요. 원본이 연속 5번 실패하면 60초 동안 부르지 않아요.
 ### `GET /api/gtfs/stats` · `GET /api/gtfs/timetable` — 적재/빌드 상태
-`stats` 에는 `realtime`(조회·성공·버스 없음·정류장 모름·실패·늦음·차단 수, 기동 후 누적)과 `planCache`(크기·적중) 집계도 들어 있어요.
+`stats` 에는 `realtime`(조회·성공·버스 없음·정류장 모름·실패·늦음·차단 수, 기동 후 누적), `railFare`(열차 조회·맞춤·그날 없음), `planCache`(크기·적중),
+`dayTypes`(요일별 패턴 유무)·`holidays`(아는 공휴일 수)가 들어 있어요. `timetable` 의 `patternsByDays` 는 평일만·토요일만·휴일만·모든 요일 패턴 수예요.
 
 ### 에러 응답 · 레이트리밋
 오류 시 일관된 JSON `{ "error": "코드", "message": "설명" }`.
@@ -89,7 +97,7 @@ IP 는 프록시(nginx)가 넣는 `X-Real-IP` 로 셉니다. `X-Forwarded-For` �
 ---
 
 ## 배포 메모
-- **API 키 불필요(사용자 쪽).** 경로탐색은 로컬 GTFS/스냅샷만 써요. 실시간 도착만 무료 공공 API(TAGO `TAGO_KEY`, 서울시 버스 `SEOUL_BUS_KEY`)를 부르고, 키가 없으면 실시간만 꺼져요. 지도 타일·Leaflet 은 클라이언트가 OpenStreetMap 공개 타일에서 로드.
+- **API 키 불필요(사용자 쪽).** 경로탐색은 로컬 GTFS/스냅샷만 써요. 실시간 도착·철도 열차 확인·공휴일 갱신만 무료 공공 API(TAGO `TAGO_KEY` — 버스도착·열차정보·특일 정보, 서울시 버스 `SEOUL_BUS_KEY`)를 부르고, 키가 없으면 그것만 꺼져요(공휴일은 함께 넣은 2025~2027 목록). 지도 타일·Leaflet 은 클라이언트가 OpenStreetMap 공개 타일에서 로드.
 - **응답**: 엔진 시간 p50 ~270ms·p95 ~560ms(2026-12-20 운영 실측). 같은 질의는 캐시로 수 ms. 인메모리 → 수평 확장 용이.
 - **남용 방어 내장**: IP당 레이트리밋(토큰버킷)·동시 경로탐색 상한·입력 검증·전역 예외 처리 포함. 헬스 워치독(systemd 타이머)이 무응답 시 자동 재시작.
 - **운영 가이드**: 배포·워치독·인증서 자동갱신·백업/복구 절차는 [`deploy/OPERATIONS.md`](./deploy/OPERATIONS.md).
@@ -101,7 +109,10 @@ IP 는 프록시(nginx)가 넣는 `X-Real-IP` 로 셉니다. `X-Forwarded-For` �
 
 **빌드(여유 머신에서 1회)**
 ```bash
-./start-backend.sh                       # GTFS로 빌드 → data/timetable.bin 생성
+# 요일별 도시철도 GTFS 를 덧붙여 빌드(맥 16GB 약 30초)
+java -Xmx10g -jar backend/target/daero-backend-*.jar --daero.gtfs.path=data/pt_gtfs_2025.zip \
+     --daero.gtfs.overlay=data/subway_daytypes_2025.zip --daero.timetable.bin=data/timetable.bin
+./start-backend.sh                       # (덧붙임 없이) GTFS로 빌드 → data/timetable.bin 생성
 cd backend && ./mvnw clean package -DskipTests   # 실행 jar 생성(target/*.jar)
 ```
 **배포**
@@ -123,8 +134,12 @@ XMX=900m ./run.sh     # 2GB 인스턴스 권장값
 ## 데이터
 - GTFS 표준(정류장·노선·운행·시각표·환승). 출처는 공개 GTFS(예: 국가교통DB 전국, 지자체).
 - 연 단위 스냅샷(정적) 기반 — 실시간 지연은 미반영, "예상 경로·소요시간" 용도.
-- **요일 구분 없음.** KTDB 전국 GTFS 는 `calendar.txt` 에 서비스가 하나(모든 요일, 2017~2030)뿐이라 원본에 평일·주말 구분이 없어요. 주말·공휴일도 같은 시각표로 안내해요.
-- 요금은 도시 통합요금 근사(철도·항공 실요금 별도), 경로선은 정류장 직선(선형 데이터 없음).
+- **원본은 평일 하루.** KTDB 전국 GTFS 는 «2025년 3월 평일 1일»을 모든 요일로 적은 것이에요(설명서 6절).
+- **도시철도 요일별 시각표(2026-12-21~)**: TAGO 지하철역별 시간표(평일·토·일)로 토요일·휴일 운행을 만들어 덧붙여요
+  ([`tools/subway-daytypes`](./tools/subway-daytypes/README.md)). 도시철도 운행 12,489개 중 9,854개(79%)가 요일을 가려요.
+  검증한 15개 역·방향에서 휴일 «다음 열차까지 기다림» 오차가 평균 2.4분 → 1.1분이에요. 버스는 데이터가 없어 평일 시각표 그대로예요.
+- 공휴일은 한국천문연구원 특일 정보(대체·임시 공휴일 포함)로 정하고 일요일 시각표를 써요.
+- 요금은 도시 통합요금 근사 + 철도는 그날 열차의 어른 운임(TAGO). 항공 요금은 빠져요. 경로선은 정류장 직선(선형 데이터 없음).
 
 ## 스택
 Java 17 · Spring Boot 3.2 (Maven) · Leaflet(정적 페이지, 빌드 없음) · Docker. 회귀 테스트 `./mvnw test`. 설계·진행: [`PLAN.md`](./PLAN.md).

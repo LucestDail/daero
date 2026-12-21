@@ -27,6 +27,17 @@
 - **정류장 CSV**: 따옴표·쉼표 든 이름을 읽어요. 옛 변환본과 20261109판 원본 둘 다 읽혀요.
 - 클라이언트 끊김(Broken pipe)은 ERROR 로 남기지 않아요(DEBUG).
 
+## 날짜 반영(2026-12-21 배포)
+- 스냅샷 2판: 요일별 도시철도를 덧붙여 만든 `timetable.bin`(195MB)을 올려요. 옛 1판도 읽어요(모든 요일).
+  빌드: `java -Xmx10g -jar <jar> --daero.gtfs.path=data/pt_gtfs_2025.zip --daero.gtfs.overlay=data/subway_daytypes_2025.zip --daero.timetable.bin=<out>`.
+  덧붙일 GTFS 만들기는 [`tools/subway-daytypes`](../tools/subway-daytypes/README.md). 서버 쪽 설정은 바꿀 것 없어요(스냅샷에 들어 있어요).
+- 공휴일: jar 에 2025~2027 목록이 있고, `TAGO_KEY` 로 하루 한 번 올해·내년을 다시 받아 임시공휴일을 더해요(같은 data.go.kr 키, 특일 정보 활용 승인됨).
+- 철도 열차·운임: TAGO 열차정보(`1613000/TrainInfo`, 같은 키). (출발역, 도착역, 날짜)마다 6시간 캐시, 풀 4개, 3초 기다림, 연속 5번 실패 시 60초 쉼.
+  `/api/gtfs/stats` 의 `railFare` 에 호출·실패·맞춤·그날 없음 수가 나와요. 옛 경로 `TrainInfoService` 는 폐기돼 «서비스가 없거나 폐기됨»이에요.
+- 되돌리기: `~/daero/daero.jar.bak-20261221-predaytypes`, `~/daero/backup/timetable.bin.bak-20261221-predaytypes`(1판, 2025 GTFS).
+- 2026-12-21 확인: 평일 경로는 이전 운영과 같고(강남→홍대입구 4개 대안 일치), 토요일·공휴일은 도시철도 시각이 달라져요.
+  서울→부산 평일 07:00 조회에서 KTDB 의 07:03 오송행 KTX 가 그날 TAGO 에 없어 대안으로 내리고, 07:27 KTX 13(54,400원)을 추천해요.
+
 ## 배포 (jar 교체)
 로컬에서:
 ```bash

@@ -32,6 +32,14 @@ public final class Timetable {
     public final int[] patternTimeOffset;   // [nPatterns+1] arr/dep 슬라이스 시작(정차 엔트리 단위)
     public final int[] arr;                 // 평면 도착초: patternTimeOffset[p] + t*L + i
     public final int[] dep;                 // 평면 출발초
+    public final int[] patternDays;         // 패턴이 다니는 날 묶음(DAY_* 비트 합). 요일 구분 없는 원본은 DAY_ALL
+
+    // ── 운행일 비트 ─────────────────────────────────────────
+    // 공휴일은 일요일과 같은 휴일 시각표를 써요(서울교통공사·TAGO 의 휴일 구분과 같음).
+    public static final int DAY_WEEKDAY = 1;
+    public static final int DAY_SATURDAY = 2;
+    public static final int DAY_HOLIDAY = 4;
+    public static final int DAY_ALL = DAY_WEEKDAY | DAY_SATURDAY | DAY_HOLIDAY;
 
     // ── 정류장→패턴 역인덱스 ────────────────────────────────
     public final int[] stopPatOffset;       // [nStops+1]
@@ -51,6 +59,7 @@ public final class Timetable {
               Map<String, Integer> stopIndex,
               int nPatterns, int[] patternStopOffset, int[] patternStops, int[] patternMode,
               String[] patternRouteName, int[] patternNumTrips, int[] patternTimeOffset, int[] arr, int[] dep,
+              int[] patternDays,
               int[] stopPatOffset, int[] stopPatId, int[] stopPatPos,
               int[] transferOffset, int[] transferTarget, int[] transferSec) {
         this.nStops = nStops; this.stopId = stopId; this.stopName = stopName;
@@ -60,6 +69,8 @@ public final class Timetable {
         this.patternRouteName = patternRouteName;
         this.patternNumTrips = patternNumTrips; this.patternTimeOffset = patternTimeOffset;
         this.arr = arr; this.dep = dep;
+        if (patternDays == null) { patternDays = new int[nPatterns]; java.util.Arrays.fill(patternDays, DAY_ALL); }
+        this.patternDays = patternDays;
         this.stopPatOffset = stopPatOffset; this.stopPatId = stopPatId; this.stopPatPos = stopPatPos;
         this.transferOffset = transferOffset; this.transferTarget = transferTarget; this.transferSec = transferSec;
         this.grid = buildGrid(nStops, lat, lon);
@@ -82,6 +93,17 @@ public final class Timetable {
             railStop = r;
         }
         return r[s];
+    }
+
+    /** 패턴 p 가 day(DAY_* 하나)에 다니는지. */
+    public boolean runsOn(int p, int day) {
+        return (patternDays[p] & day) != 0;
+    }
+
+    /** 요일 구분이 있는 패턴(평일·토·휴일 중 일부만)이 하나라도 있는지. */
+    public boolean hasDayTypes() {
+        for (int d : patternDays) if (d != DAY_ALL) return true;
+        return false;
     }
 
     /** 패턴 p 의 정차 개수. */

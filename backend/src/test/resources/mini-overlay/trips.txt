@@ -1,0 +1,2 @@
+route_id,service_id,trip_id
+RR_001,SAT,T_SUB_SAT1

@@ -65,6 +65,46 @@ class RaptorRouterTest {
     }
 
     @Test
+    void 요일별_도시철도_운행을_가려_탄다() throws Exception {
+        // 덧붙인 GTFS: 지하철 T_SUB_1(08:15)은 평일만, 토요일엔 T_SUB_SAT1(08:35), 휴일 지하철은 없음
+        String mini = Paths.get(getClass().getResource("/mini-gtfs").toURI()).toString();
+        String overlay = Paths.get(getClass().getResource("/mini-overlay").toURI()).toString();
+        GtfsLoader loader = new GtfsLoader(mini, "", overlay);
+        loader.loadOnStartup();
+        TimetableBuilder builder = new TimetableBuilder(loader, "");
+        builder.build();
+        Timetable t = builder.getTimetable();
+        RaptorRouter r = new RaptorRouter(builder);
+        int[] src = {t.stopIndex.get("S1")}, dst = {t.stopIndex.get("S6")}, z = {0};
+
+        assertThat(t.hasDayTypes()).isTrue();
+        assertThat(r.query(src, z, dst, z, DEPART_0750, Timetable.DAY_WEEKDAY).arrivalSec()).isEqualTo(8 * 3600 + 25 * 60);
+        assertThat(r.query(src, z, dst, z, DEPART_0750, Timetable.DAY_SATURDAY).arrivalSec()).isEqualTo(8 * 3600 + 45 * 60);
+        assertThat(r.query(src, z, dst, z, DEPART_0750, Timetable.DAY_HOLIDAY).found()).isFalse();
+        // 버스(모든 요일)는 휴일에도 탄다
+        assertThat(r.query(src, z, new int[]{t.stopIndex.get("S3")}, z, DEPART_0750, Timetable.DAY_HOLIDAY).found()).isTrue();
+    }
+
+    @Test
+    void 스냅샷은_운행일을_지키고_옛_판도_읽는다() throws Exception {
+        String mini = Paths.get(getClass().getResource("/mini-gtfs").toURI()).toString();
+        String overlay = Paths.get(getClass().getResource("/mini-overlay").toURI()).toString();
+        GtfsLoader loader = new GtfsLoader(mini, "", overlay);
+        loader.loadOnStartup();
+        TimetableBuilder builder = new TimetableBuilder(loader, "");
+        builder.build();
+        java.nio.file.Path bin = java.nio.file.Files.createTempFile("daero-tt", ".bin");
+        try {
+            TimetableIO.save(builder.getTimetable(), bin);
+            Timetable back = TimetableIO.load(bin);
+            assertThat(back.patternDays).containsExactly(builder.getTimetable().patternDays);
+            assertThat(back.hasDayTypes()).isTrue();
+        } finally {
+            java.nio.file.Files.deleteIfExists(bin);
+        }
+    }
+
+    @Test
     void 막차_이후_출발은_무경로() {
         // 09:00 출발 — 모든 trip(08:25까지)이 지난 뒤라 경로 없음
         RaptorRouter.Result r = router.query(idx("S1"), idx("S3"), 9 * 3600);

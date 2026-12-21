@@ -53,6 +53,20 @@ class GtfsLoaderTest {
     }
 
     @Test
+    void 덧붙인_GTFS_는_운행을_더하고_운행일을_바꾼다() throws Exception {
+        Path overlay = Paths.get(getClass().getResource("/mini-overlay").toURI());
+        GtfsLoader loader = new GtfsLoader(miniGtfs().toString(), "", overlay.toString());
+        loader.loadOnStartup();
+        GtfsFeed feed = loader.getFeed();
+        assertThat(feed.trips()).hasSize(3);
+        assertThat(feed.trips().get("T_SUB_1").serviceId()).isEqualTo("WK");      // 원본 운행은 평일만
+        assertThat(feed.trips().get("T_SUB_SAT1").serviceId()).isEqualTo("SAT");  // 토요일 운행 더함
+        assertThat(feed.trips().get("T_BUS_1").serviceId()).isEqualTo("SVC_ALL"); // 안 건드린 운행은 그대로
+        assertThat(feed.stopTimes()).hasSize(9);
+        assertThat(feed.calendars()).containsKeys("SVC_ALL", "WK", "SAT", "HOL");
+    }
+
+    @Test
     void 경로없는_로더는_빈피드로_기동한다() {
         GtfsLoader loader = new GtfsLoader("/nonexistent/path/gtfs", "");
         loader.loadOnStartup();

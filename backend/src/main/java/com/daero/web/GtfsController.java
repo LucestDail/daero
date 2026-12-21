@@ -22,6 +22,8 @@ public class GtfsController {
     private final TimetableBuilder builder;
     private final com.daero.client.RealtimeEnricher realtime;
     private final PlanCache planCache;
+    private final com.daero.client.RailFares railFares;
+    private final com.daero.client.HolidayCalendar holidays;
 
     @GetMapping("/stats")
     public Map<String, Object> stats() {
@@ -35,7 +37,10 @@ public class GtfsController {
             m.put("stops", t.nStops);
             m.put("patterns", t.nPatterns);
             m.put("note", "원본 피드 해제됨 — routes/trips/stopTimes 카운트는 /api/gtfs/timetable 참조");
+            m.put("dayTypes", t.hasDayTypes());
+            m.put("holidays", holidays.size());
             m.put("realtime", realtime.stats());
+            m.put("railFare", railFares.stats());
             m.put("planCache", planCache.stats());
             return m;
         }
@@ -46,7 +51,9 @@ public class GtfsController {
         m.put("stopTimes", f.stopTimes().size());
         m.put("calendars", f.calendars().size());
         m.put("transfers", f.transfers().size());
+        m.put("holidays", holidays.size());
         m.put("realtime", realtime.stats());
+        m.put("railFare", railFares.stats());
         m.put("planCache", planCache.stats());
         return m;
     }
@@ -70,7 +77,20 @@ public class GtfsController {
                 byMode.merge(mode, 1, Integer::sum);
             }
             m.put("patternsByMode", byMode);
+            // 요일별 패턴 수(평일만·토요일만·휴일만·모든 요일 …). 요일별 도시철도를 덧붙였는지 확인용
+            Map<String, Integer> byDays = new LinkedHashMap<>();
+            for (int p = 0; p < t.nPatterns; p++) byDays.merge(daysName(t.patternDays[p]), 1, Integer::sum);
+            m.put("patternsByDays", byDays);
         }
         return m;
+    }
+
+    private static String daysName(int d) {
+        if (d == Timetable.DAY_ALL) return "all";
+        StringBuilder b = new StringBuilder();
+        if ((d & Timetable.DAY_WEEKDAY) != 0) b.append("weekday");
+        if ((d & Timetable.DAY_SATURDAY) != 0) b.append(b.isEmpty() ? "" : "+").append("saturday");
+        if ((d & Timetable.DAY_HOLIDAY) != 0) b.append(b.isEmpty() ? "" : "+").append("holiday");
+        return b.toString();
     }
 }

@@ -71,9 +71,14 @@ public class RaptorRouter {
         return query(new int[]{srcStop}, new int[]{0}, new int[]{dstStop}, new int[]{0}, departSec);
     }
 
-    /** 추천 경로(점수 최소) 하나. */
+    /** 추천 경로(점수 최소) 하나. 평일 시각표로 찾는다. */
     public Result query(int[] srcStops, int[] srcAccessSec, int[] dstStops, int[] dstEgressSec, int departSec) {
-        List<Result> js = journeys(srcStops, srcAccessSec, dstStops, dstEgressSec, departSec);
+        return query(srcStops, srcAccessSec, dstStops, dstEgressSec, departSec, Timetable.DAY_WEEKDAY);
+    }
+
+    /** 추천 경로(점수 최소) 하나. day 는 Timetable.DAY_* 하나(평일·토요일·휴일). */
+    public Result query(int[] srcStops, int[] srcAccessSec, int[] dstStops, int[] dstEgressSec, int departSec, int day) {
+        List<Result> js = journeys(srcStops, srcAccessSec, dstStops, dstEgressSec, departSec, false, day);
         if (js.isEmpty()) return new Result(false, -1, -1, -1, List.of());
         Result best = js.get(0);
         int bestScore = INF;
@@ -105,12 +110,20 @@ public class RaptorRouter {
         return journeys(srcStops, srcAccessSec, dstStops, dstEgressSec, departSec, false);
     }
 
-    /** 파레토 대안 경로들(환승 적음↔빠름). railOnly=true 면 버스 제외(지하철·철도 우선). 도착 이른 순. */
     public List<Result> journeys(int[] srcStops, int[] srcAccessSec, int[] dstStops, int[] dstEgressSec,
                                  int departSec, boolean railOnly) {
+        return journeys(srcStops, srcAccessSec, dstStops, dstEgressSec, departSec, railOnly, Timetable.DAY_WEEKDAY);
+    }
+
+    /**
+     * 파레토 대안 경로들(환승 적음↔빠름). railOnly=true 면 버스 제외(지하철·철도 우선). 도착 이른 순.
+     * day(Timetable.DAY_* 하나)에 다니지 않는 패턴은 훑지 않는다 — 요일별 도시철도 시각표가 여기서 갈린다.
+     */
+    public List<Result> journeys(int[] srcStops, int[] srcAccessSec, int[] dstStops, int[] dstEgressSec,
+                                 int departSec, boolean railOnly, int day) {
         Timetable tt = builder.getTimetable();
         if (tt == null) return List.of();
-        Ctx ctx = run(tt, srcStops, srcAccessSec, departSec, railOnly);
+        Ctx ctx = run(tt, srcStops, srcAccessSec, departSec, railOnly, day);
         try {
             // 라운드별로 도착 최소 dst 를 잡고, 라운드가 늘수록 더 이른 도착이면 새 파레토 점.
             List<Result> out = new ArrayList<>();
@@ -137,8 +150,8 @@ public class RaptorRouter {
 
     private static final int BUS_ORD = Route.Mode.BUS.ordinal();
 
-    /** 라운드 루프 실행 → 라벨·부모포인터 채운 Ctx. railOnly 면 버스 패턴 스캔 제외. */
-    private Ctx run(Timetable tt, int[] srcStops, int[] srcAccessSec, int departSec, boolean railOnly) {
+    /** 라운드 루프 실행 → 라벨·부모포인터 채운 Ctx. railOnly 면 버스 패턴 스캔 제외, day 에 안 다니는 패턴 제외. */
+    private Ctx run(Timetable tt, int[] srcStops, int[] srcAccessSec, int departSec, boolean railOnly, int day) {
         int nStops = tt.nStops, R = MAX_ROUNDS;
         Ctx c = borrow(nStops, R);
         c.R = R; c.departSec = departSec;
@@ -161,6 +174,7 @@ public class RaptorRouter {
                 for (int j = tt.stopPatOffset[s]; j < tt.stopPatOffset[s + 1]; j++) {
                     int p = tt.stopPatId[j], pos = tt.stopPatPos[j];
                     if (railOnly && tt.patternMode[p] == BUS_ORD) continue; // 버스 제외
+                    if (!tt.runsOn(p, day)) continue;                        // 그날 안 다니는 운행 묶음
                     if (patternEntry[p] == -1) { patternEntry[p] = pos; touched.add(p); }
                     else if (pos < patternEntry[p]) patternEntry[p] = pos;
                 }

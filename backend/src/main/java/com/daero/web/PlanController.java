@@ -24,6 +24,8 @@ public class PlanController {
     private final RoutingGate gate;
     private final com.daero.client.RealtimeEnricher realtime;
     private final PlanCache cache;
+    private final com.daero.client.HolidayCalendar holidays;
+    private final com.daero.client.RailFares railFares;
 
     /**
      * 이름으로 정류장 검색. 전에는 정류장 순서대로 앞 limit 개를 줘서 `수서`에 수서1리가 수서역보다 먼저 나왔다.
@@ -81,10 +83,11 @@ public class PlanController {
         return out;
     }
 
-    /** 정류장ID → 정류장ID. */
+    /** 정류장ID → 정류장ID. date 를 주면 그날(평일·토요일·휴일) 도시철도 시각표와 철도 운행으로 찾는다. */
     @GetMapping
     public ResponseEntity<?> plan(@RequestParam String fromStop, @RequestParam String toStop,
                                   @RequestParam(required = false) String time,
+                                  @RequestParam(required = false) String date,
                                   @RequestParam(defaultValue = "1") int alternatives) {
         Timetable tt = builder.getTimetable();
         if (tt == null) return notBuilt();
@@ -93,22 +96,17 @@ public class PlanController {
             return ResponseEntity.badRequest().body(err("unknown stopId",
                     "없는 정류장 ID: " + (src == null ? fromStop : toStop) + " (/api/plan/search 로 찾을 수 있어요)"));
         int departSec = parseTime(time);
+        java.time.LocalDate day = parseDate(date);
         int alts = clampAlts(alternatives);
-        String key = PlanCache.stopsKey(fromStop, toStop, departSec, alts);
+        String key = PlanCache.stopsKey(fromStop, toStop, departSec, alts) + "|" + day;
         Map<String, Object> base = cache.get(key);
         boolean hit = base != null;
         if (!hit) {
-            base = gate.run(() -> {
-                long t0 = System.nanoTime();
-                int[] s1 = {src}, z = {0}, d1 = {dst};
-                List<RaptorRouter.Result> normal = router.journeys(s1, z, d1, z, departSec, false);
-                List<RaptorRouter.Result> rail = router.journeys(s1, z, d1, z, departSec, true);
-                RaptorRouter.Result walk = walkJourney(tt.lat[src], tt.lon[src], tt.lat[dst], tt.lon[dst], departSec);
-                return renderTagged(tt, normal, rail, walk, departSec, alts, (System.nanoTime() - t0) / 1_000_000);
-            });
-            cache.put(key, base);
+            int[] s1 = {src}, z = {0}, d1 = {dst};
+            base = search(tt, s1, z, d1, z, tt.lat[src], tt.lon[src], tt.lat[dst], tt.lon[dst], departSec, day, alts);
+            if (!railPending(base)) cache.put(key, base);
         }
-        return ResponseEntity.ok(respond(base, departSec, hit));
+        return ResponseEntity.ok(respond(base, day, departSec, hit));
     }
 
     /** 좌표 → 좌표 door-to-door(접근·하차 도보 포함). */
@@ -116,6 +114,7 @@ public class PlanController {
     public ResponseEntity<?> coords(@RequestParam double fromLat, @RequestParam double fromLon,
                                     @RequestParam double toLat, @RequestParam double toLon,
                                     @RequestParam(required = false) String time,
+                                    @RequestParam(required = false) String date,
                                     @RequestParam(defaultValue = "1") int alternatives) {
         requireCoord(fromLat, fromLon, "출발");
         requireCoord(toLat, toLon, "도착");
@@ -125,10 +124,11 @@ public class PlanController {
         double fLat = PlanCache.round4(fromLat), fLon = PlanCache.round4(fromLon);
         double tLat = PlanCache.round4(toLat), tLon = PlanCache.round4(toLon);
         int departSec = parseTime(time);
+        java.time.LocalDate day = parseDate(date);
         int alts = clampAlts(alternatives);
-        String key = PlanCache.coordsKey(fLat, fLon, tLat, tLon, departSec, alts);
+        String key = PlanCache.coordsKey(fLat, fLon, tLat, tLon, departSec, alts) + "|" + day;
         Map<String, Object> cached = cache.get(key);
-        if (cached != null) return ResponseEntity.ok(respond(cached, departSec, true));
+        if (cached != null) return ResponseEntity.ok(respond(cached, day, departSec, true));
 
         List<int[]> src = topAccess(tt.nearestStops(fLat, fLon, ACCESS_RADIUS_M, WALK_SPEED));
         List<int[]> dst = topAccess(tt.nearestStops(tLat, tLon, ACCESS_RADIUS_M, WALK_SPEED));
@@ -145,17 +145,55 @@ public class PlanController {
         int[] ds = new int[dst.size()], de = new int[dst.size()];
         for (int i = 0; i < dst.size(); i++) { ds[i] = dst.get(i)[0]; de[i] = dst.get(i)[1]; }
 
-        Map<String, Object> m = gate.run(() -> {
-            long t0 = System.nanoTime();
-            List<RaptorRouter.Result> normal = router.journeys(ss, sa, ds, de, departSec, false);
-            List<RaptorRouter.Result> rail = router.journeys(ss, sa, ds, de, departSec, true);
-            RaptorRouter.Result walk = walkJourney(fLat, fLon, tLat, tLon, departSec);
-            return renderTagged(tt, normal, rail, walk, departSec, alts, (System.nanoTime() - t0) / 1_000_000);
-        });
+        Map<String, Object> m = search(tt, ss, sa, ds, de, fLat, fLon, tLat, tLon, departSec, day, alts);
         m.put("accessStops", src.size());
         m.put("egressStops", dst.size());
-        cache.put(key, m);
-        return ResponseEntity.ok(respond(m, departSec, false));
+        if (!railPending(m)) cache.put(key, m); // 철도 열차를 아직 못 받았으면 다음 요청이 다시 계산해 채우게
+        return ResponseEntity.ok(respond(m, day, departSec, false));
+    }
+
+    /**
+     * 경로탐색(게이트 안) → 철도 구간의 그날 열차 받기(게이트 밖, 최대 daero.rail-fare.wait-ms) → 응답 만들기.
+     * 철도 조회를 기다리는 동안 경로탐색 자리를 붙잡지 않으려고 둘을 나눴다.
+     */
+    private Map<String, Object> search(Timetable tt, int[] ss, int[] sa, int[] ds, int[] de,
+                                       double fLat, double fLon, double tLat, double tLon,
+                                       int departSec, java.time.LocalDate day, int alts) {
+        int dayType = holidays.dayType(day);
+        Object[] found = gate.run(() -> {
+            long t0 = System.nanoTime();
+            return new Object[]{router.journeys(ss, sa, ds, de, departSec, false, dayType),
+                    router.journeys(ss, sa, ds, de, departSec, true, dayType), (System.nanoTime() - t0) / 1_000_000};
+        });
+        long queryMs = (Long) found[2];
+        @SuppressWarnings("unchecked") List<RaptorRouter.Result> normal = (List<RaptorRouter.Result>) found[0];
+        @SuppressWarnings("unchecked") List<RaptorRouter.Result> rail = (List<RaptorRouter.Result>) found[1];
+        RaptorRouter.Result walk = walkJourney(fLat, fLon, tLat, tLon, departSec);
+        prefetchRail(normal, rail, day);
+        Map<String, Object> m = renderTagged(tt, normal, rail, walk, departSec, alts, queryMs, day);
+        m.put("date", day.toString());
+        m.put("day", holidays.label(day));
+        m.put("dayType", dayType == Timetable.DAY_HOLIDAY ? "holiday" : dayType == Timetable.DAY_SATURDAY ? "saturday" : "weekday");
+        if (dayType != Timetable.DAY_WEEKDAY)
+            m.put("timetableNote", tt.hasDayTypes()
+                    ? "도시철도는 그날(" + holidays.label(day) + ") 시각표, 버스는 평일 시각표 기준이에요. 철도는 그날 운행 열차로 확인해요"
+                    : "평일 시각표 기준이에요. 주말·공휴일엔 배차가 더 길 수 있어요");
+        return m;
+    }
+
+    /** 철도 구간(출발역·도착역·날짜)을 모아 한꺼번에 받아 둔다. */
+    private void prefetchRail(List<RaptorRouter.Result> normal, List<RaptorRouter.Result> rail, java.time.LocalDate day) {
+        if (!railFares.isEnabled()) return;
+        Map<String, Object[]> want = new LinkedHashMap<>();
+        for (List<RaptorRouter.Result> rs : List.of(normal, rail))
+            for (RaptorRouter.Result r : rs)
+                for (RaptorRouter.Leg l : r.legs()) {
+                    String a = com.daero.client.RailFares.stationId(l.fromStopId()), b = com.daero.client.RailFares.stationId(l.toStopId());
+                    if (!"RAIL".equals(l.mode()) || a == null || b == null) continue;
+                    java.time.LocalDate d = day.plusDays(l.depSec() / 86400);
+                    want.putIfAbsent(a + b + d, new Object[]{a, b, d});
+                }
+        railFares.prefetch(want.values());
     }
 
     /**
@@ -163,15 +201,14 @@ public class PlanController {
      * (공유본은 고치지 않는다). 루트의 legs 와 options[0].legs 는 원래 같은 목록이라 복사본도 함께 바꿔 끼운다.
      */
     @SuppressWarnings("unchecked")
-    private Map<String, Object> respond(Map<String, Object> base, int departSec, boolean cacheHit) {
+    private Map<String, Object> respond(Map<String, Object> base, java.time.LocalDate day, int departSec, boolean cacheHit) {
         Map<String, Object> out = new LinkedHashMap<>(base);
         if (cacheHit) out.put("cached", true);
         if (!realtime.isEnabled() || !(base.get("options") instanceof List<?> opts) || opts.isEmpty()) return out;
         Map<String, Object> first = (Map<String, Object>) opts.get(0);
         List<Map<String, Object>> legs = (List<Map<String, Object>>) first.get("legs");
         if (legs == null || com.daero.client.RealtimeEnricher.firstBusLeg(legs) == null) return out;
-        java.time.LocalDate today = java.time.LocalDate.now(com.daero.client.RealtimeEnricher.KST);
-        if (!realtime.nearNow(today, departSec)) { // 미래·과거 조회엔 "지금" 도착 정보를 붙이지 않는다
+        if (!realtime.nearNow(day, departSec)) { // 미래·과거 조회엔 "지금" 도착 정보를 붙이지 않는다
             realtime.countOutsideWindow();
             return out;
         }
@@ -183,7 +220,7 @@ public class PlanController {
         optsCopy.set(0, firstCopy);
         out.put("options", optsCopy);
         out.put("legs", legsCopy);
-        realtime.enrich(legsCopy, today, departSec);
+        realtime.enrich(legsCopy, day, departSec);
         return out;
     }
 
@@ -210,7 +247,7 @@ public class PlanController {
      */
     private Map<String, Object> renderTagged(Timetable tt, List<RaptorRouter.Result> normal,
                                              List<RaptorRouter.Result> rail, RaptorRouter.Result walk,
-                                             int departSec, int maxAlts, long queryMs) {
+                                             int departSec, int maxAlts, long queryMs, java.time.LocalDate day) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("queryMs", queryMs);
         if (normal.isEmpty() && walk == null) { m.put("found", false); return m; }
@@ -224,7 +261,7 @@ public class PlanController {
         RaptorRouter.Result primary = minScore(primaryCands);
         List<Map<String, Object>> opts = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
-        opts.add(oneJourney(tt, primary, departSec, "추천")); // 실시간은 respond() 에서 추천에만
+        opts.add(oneJourney(tt, primary, departSec, "추천", day)); // 실시간은 respond() 에서 추천에만
         seen.add(key(primary));
 
         // 후보를 우선순위대로 모아 중복 제거하며 maxAlts 까지 대안 추가
@@ -243,13 +280,54 @@ public class PlanController {
             String tag = (String) c[1];
             // 비현실적으로 느린 대안 제거: 추천보다 1.8배 & 30분 이상 더 걸리는 경로는 노이즈(예: 완행 철도)로 간주
             if (!"도보".equals(tag) && r.durationSec() > primDur * 1.8 && r.durationSec() - primDur > 1800) continue;
-            if (seen.add(key(r))) opts.add(oneJourney(tt, r, departSec, tag));
+            if (seen.add(key(r))) opts.add(oneJourney(tt, r, departSec, tag, day));
         }
 
+        demoteNotRunning(opts);
         m.put("found", true);
         m.putAll(opts.get(0));      // 추천을 루트에 펼침(하위호환)
         m.put("options", opts);      // [추천, 대안...] 항상 최소 1개
         return m;
+    }
+
+    /**
+     * 추천에 그날 안 다니는 열차(trainCheck)가 있고, 철도 열차를 모두 확인한(또는 철도를 안 타는) 대안이 있으면
+     * 그 대안을 추천으로 올린다. KTDB 철도 시각표는 «평일 하루»라 그날 없는 열차가 섞여요(2026-12-21 실측:
+     * 평일 서울 07:03 오송행 KTX 가 TAGO 에 없음).
+     */
+    @SuppressWarnings("unchecked")
+    static void demoteNotRunning(List<Map<String, Object>> opts) {
+        if (opts.isEmpty() || !hasNotRunning(opts.get(0))) return;
+        for (int i = 1; i < opts.size(); i++) {
+            Map<String, Object> o = opts.get(i);
+            if (hasNotRunning(o) || "도보".equals(o.get("tag"))) continue;
+            Map<String, Object> old = opts.get(0);
+            old.put("tag", "대안");
+            o.put("tag", "추천");
+            opts.set(0, o);
+            opts.set(i, old);
+            return;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean hasNotRunning(Map<String, Object> o) {
+        Object legs = o.get("legs");
+        if (!(legs instanceof List<?> ls)) return false;
+        for (Object l : ls) if (l instanceof Map<?, ?> lm && lm.containsKey("trainCheck")) return true;
+        return false;
+    }
+
+    /** 철도 leg 중 그날 열차를 아직 못 받은 것(열차 번호도 trainCheck 도 없음)이 있는지. */
+    private boolean railPending(Map<String, Object> m) {
+        if (!railFares.isEnabled() || !(m.get("options") instanceof List<?> opts)) return false;
+        for (Object o : opts) {
+            if (!(o instanceof Map<?, ?> om) || !(om.get("legs") instanceof List<?> ls)) continue;
+            for (Object l : ls)
+                if (l instanceof Map<?, ?> lm && "RAIL".equals(lm.get("mode")) && String.valueOf(lm.get("fromStopId")).startsWith("RS_TAGO_")
+                        && !lm.containsKey("trainNo") && !lm.containsKey("trainCheck")) return true;
+        }
+        return false;
     }
 
     private static final double MAX_WALK_M = 2500; // 이 거리 이내면 직접 도보를 후보로 제시
@@ -287,16 +365,19 @@ public class PlanController {
         return r.legs().stream().anyMatch(l -> "SUBWAY".equals(l.mode()) || "RAIL".equals(l.mode()));
     }
 
-    private Map<String, Object> oneJourney(Timetable tt, RaptorRouter.Result r, int departSec, String tag) {
+    private Map<String, Object> oneJourney(Timetable tt, RaptorRouter.Result r, int departSec, String tag, java.time.LocalDate day) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("tag", tag);
         m.put("departure", fmt(departSec));
         m.put("arrival", fmt(r.arrivalSec()));
         m.put("durationMin", Math.round(r.durationSec() / 60.0));
         m.put("transfers", r.transfers());
-        m.put("estimatedFareKrw", estimateFare(tt, r));
+        int urban = estimateFare(tt, r);
+        m.put("estimatedFareKrw", urban);
         m.put("modes", r.legs().stream().map(RaptorRouter.Leg::mode).filter(x -> !"WALK".equals(x)).distinct().toList());
         List<Map<String, Object>> legs = new ArrayList<>();
+        int railFare = 0;
+        boolean railAll = true, anyRail = false;
         for (RaptorRouter.Leg l : r.legs()) {
             Map<String, Object> lm = new LinkedHashMap<>();
             lm.put("mode", l.mode());
@@ -306,6 +387,12 @@ public class PlanController {
             lm.put("depart", fmt(l.depSec()));
             lm.put("arrive", fmt(l.arrSec()));
             lm.put("min", Math.round((l.arrSec() - l.depSec()) / 60.0));
+            if (!"WALK".equals(l.mode())) { lm.put("fromStopId", l.fromStopId()); lm.put("toStopId", l.toStopId()); }
+            if ("RAIL".equals(l.mode())) {
+                anyRail = true;
+                int f = railLeg(lm, l, day);
+                if (f > 0) railFare += f; else railAll = false;
+            }
             Integer fi = tt.stopIndex.get(l.fromStopId()), ti = tt.stopIndex.get(l.toStopId());
             if (fi != null) { lm.put("fromLat", tt.lat[fi]); lm.put("fromLon", tt.lon[fi]); }
             if (ti != null) { lm.put("toLat", tt.lat[ti]); lm.put("toLon", tt.lon[ti]); }
@@ -316,8 +403,52 @@ public class PlanController {
             }
             legs.add(lm);
         }
+        if (anyRail) {
+            if (railAll) {
+                m.put("estimatedFareKrw", urban + railFare);
+                m.put("railFareKrw", railFare);
+                m.put("fareNote", "철도는 그날 열차의 어른 운임(TAGO), 버스·지하철은 통합요금 근사예요");
+            } else {
+                m.put("fareNote", "철도 운임을 확인하지 못해 버스·지하철 근사만 넣었어요");
+            }
+        }
         m.put("legs", legs);
         return m;
+    }
+
+    /**
+     * 철도 leg 에 그날 실제 열차(번호·등급·어른 운임)를 붙인다. KTDB 시각에서 3분 안에 떠나는 열차가 없으면
+     * trainCheck 와 그 뒤 첫 열차 두 편을 대신 붙인다. 붙인 운임(없으면 0).
+     */
+    private int railLeg(Map<String, Object> lm, RaptorRouter.Leg l, java.time.LocalDate day) {
+        String a = com.daero.client.RailFares.stationId(l.fromStopId()), b = com.daero.client.RailFares.stationId(l.toStopId());
+        if (a == null || b == null) return 0;
+        int off = l.depSec() / 86400;
+        java.time.LocalDate d = day.plusDays(off);
+        List<com.daero.client.RailFares.Train> trains = railFares.cached(a, b, d);
+        if (trains == null) return 0; // 못 받았거나 키 없음 — 이번 응답엔 생략
+        int dep = l.depSec() - off * 86400;
+        var t = com.daero.client.RailFares.match(trains, dep);
+        railFares.countMatched(t != null);
+        if (t != null) {
+            lm.put("trainNo", t.no());
+            lm.put("trainGrade", t.grade());
+            lm.put("fareKrw", t.fareKrw());
+            return t.fareKrw();
+        }
+        lm.put("trainCheck", trains.isEmpty() ? "그날 이 구간 열차 정보가 없어요" : "그날 이 시각 열차가 없어요. 아래 열차를 확인하세요");
+        List<Map<String, Object>> next = new ArrayList<>();
+        for (var n : com.daero.client.RailFares.nextAfter(trains, dep, 2)) {
+            Map<String, Object> x = new LinkedHashMap<>();
+            x.put("trainNo", n.no());
+            x.put("trainGrade", n.grade());
+            x.put("depart", fmt(n.depSec()));
+            x.put("arrive", fmt(n.arrSec()));
+            x.put("fareKrw", n.fareKrw());
+            next.add(x);
+        }
+        if (!next.isEmpty()) lm.put("nextTrains", next);
+        return 0;
     }
 
     /**
@@ -365,6 +496,23 @@ public class PlanController {
             return h * 3600 + m * 60 + sec;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("time 형식 오류(HH:MM 기대): " + s);
+        }
+    }
+
+    /** yyyy-MM-dd 또는 yyyyMMdd. 비우면 오늘(한국 표준시). 시각표 달력이 덮는 2017~2030년만. */
+    static java.time.LocalDate parseDate(String s) {
+        java.time.LocalDate today = java.time.LocalDate.now(com.daero.client.RealtimeEnricher.KST);
+        if (s == null || s.isBlank()) return today;
+        String v = s.trim();
+        try {
+            java.time.LocalDate d = v.length() == 8 && v.chars().allMatch(Character::isDigit)
+                    ? java.time.LocalDate.parse(v, java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                    : java.time.LocalDate.parse(v);
+            if (d.getYear() < 2017 || d.getYear() > 2030)
+                throw new IllegalArgumentException("date 범위 오류(2017~2030년): " + s);
+            return d;
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("date 형식 오류(YYYY-MM-DD 기대): " + s);
         }
     }
 
