@@ -11,4 +11,4 @@ echo "[daero] 운영 기동 (-Xmx$XMX, 포트 8090)"
 echo "  · data/timetable.bin 있으면 스냅샷 로드(저메모리), 없으면 GTFS 빌드+스냅샷 저장"
 ./mvnw spring-boot:run \
   -Dspring-boot.run.jvmArguments="-Xmx$XMX" \
-  -Dspring-boot.run.arguments="--daero.gtfs.path=../data/pt_gtfs_2024.zip --daero.timetable.bin=../data/timetable.bin"
+  -Dspring-boot.run.arguments="--daero.gtfs.path=../data/pt_gtfs_2025.zip --daero.timetable.bin=../data/timetable.bin"

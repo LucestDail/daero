@@ -111,12 +111,13 @@ cd backend && ./mvnw clean package -DskipTests   # 실행 jar 생성(target/*.ja
 **운영 실행 (jar, 저메모리)**
 ```bash
 ./run.sh              # java -jar, 기본 -Xmx700m (스냅샷 로드 → GTFS 불필요)
-XMX=1500m ./run.sh    # 2GB 인스턴스면 여유롭게
+XMX=900m ./run.sh     # 2GB 인스턴스 권장값
 ```
 **실측(전국 2024 스냅샷, 2026-12-20 로컬, 동시 경로탐색 4)**: 스냅샷 로드 ~2초.
 - 살아 있는 힙: 적재 직후 ~330MB, 경로 1,400건·캐시 1,000개 뒤 Full GC 후 ~510MB.
 - `-Xmx900m` → 부하 중 RSS ~1.1GB → **2GB 인스턴스 권장값**(`start-prod.sh`·Docker 기본).
 - `-Xmx1500m` 은 G1 이 힙을 1.4GB 까지 키워 RSS ~1.6GB → 2GB 서버에서 스왑이 났어요(600MB).
+- 2025 스냅샷(2026-12-20 운영 반영): 600건 부하 뒤 GC 후 힙 ~550MB, 서버 RSS ~800MB·스왑 80MB.
 - `-Xmx700m` 은 여유가 1.4배뿐이라 1GB 인스턴스·저트래픽에서만.
 
 ## 데이터
