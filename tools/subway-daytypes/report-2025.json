@@ -469,7 +469,16 @@
   "mine": 73,
   "dropped": [],
   "satFrom": "HOL",
-  "skip": "low score"
+  "fillPrecision": 1.0,
+  "WK": 126,
+  "WKEmitted": 126,
+  "WKMedianShiftSec": 23040,
+  "SAT": 160,
+  "SATEmitted": 160,
+  "SATMedianShiftSec": 8460,
+  "HOL": 160,
+  "HOLEmitted": 160,
+  "HOLMedianShiftSec": 8460
  },
  {
   "family": "1-07-U",

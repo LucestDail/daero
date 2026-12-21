@@ -50,12 +50,13 @@ tt = json.load(open(TT))
 def calibrate(W, P):
     """±90초 안 짝 수(두 포인터) / max(|W|,|P|), 짝이 된 P 위치"""
     i = j = m = 0
-    hit = set()
+    hit, hitW = set(), set()
     while i < len(W) and j < len(P):
         d = W[i] - P[j]
-        if abs(d) <= 90: m += 1; hit.add(j); i += 1; j += 1
+        if abs(d) <= 90: m += 1; hit.add(j); hitW.add(i); i += 1; j += 1
         elif d < 0: i += 1
         else: j += 1
+    calibrate.hitW = hitW
     return m / max(len(W), len(P), 1), m, hit
 
 cal_rows, trip_rows, st_rows, override, report = [], [], [], {}, []
@@ -78,8 +79,8 @@ for p in plan:
             for ud in ('U', 'D'):
                 W = sorted(v for v in (tago_sec(x) for x in data.get('01' + ud, []) if (x.get('depTime') or '').strip()) if v is not None)
                 sc, m, hit = calibrate(W, P)
-                if best is None or sc > best[0]: best = (sc, ud, len(W), m, hit)
-            sc, ud, nW, m, hit = best
+                if best is None or sc > best[0]: best = (sc, ud, len(W), m, hit, set(calibrate.hitW))
+            sc, ud, nW, m, hit, hitW = best
             # 계통(route_id)마다 기준역 시간표와 맞는 비율을 봐요. 30% 아래면 다른 승강장·다른 열차라 이 기준역에서 빼요
             per = collections.Counter(); tot = collections.Counter()
             for j, (_, t, _) in enumerate(passes):
@@ -99,7 +100,11 @@ for p in plan:
                           if (x.get('depTime') or '').strip() and tago_sec(x) is not None)
         sat, hol = entries('02'), entries('03')
         if not sat: sat, rec['satFrom'] = hol, 'HOL'
-        if sc < 0.6 or not hol:
+        # KTDB 가 평일 열차를 빠뜨린 묶음(7호선 하행은 16시 이후만 있어요): KTDB 운행은 TAGO 와 거의 다 맞는데
+        # TAGO 가 1.3배 넘게 많으면, 짝이 없는 TAGO 평일 출발을 같은 행선지 운행 모양으로 채워요.
+        fill = sc < 0.6 and len(P) and m / len(P) >= 0.8 and nW > 1.3 * len(P)
+        if fill: rec['fillPrecision'] = round(m / len(P), 3)
+        if (sc < 0.6 and not fill) or not hol:
             rec['skip'] = 'low score' if sc < 0.6 else 'no holiday data'
             report.append(rec); print(rec); continue
         assigned.update(mine)
@@ -121,7 +126,11 @@ for p in plan:
         def row(x, delta):
             return (x[1], hms(x[2]) + delta, hms(x[3]) + delta, x[4], x[5], x[6])
 
-        for svc, L in (('SAT', sat), ('HOL', hol)):
+        days = [('SAT', sat), ('HOL', hol)]
+        if fill:
+            wk = entries('01')
+            days.insert(0, ('WK', [e for k2, e in enumerate(wk) if k2 not in hitW]))
+        for svc, L in days:
             # 본보기: 행선지가 같은 평일 열차 중 가장 가까운 것(30분 안). 없거나 행선지 정보가 없으면 가장 가까운 열차.
             # 같은 본보기를 여러 번 써도 돼요 — 운행 모양·소요 시간만 빌려요.
             # (처음엔 순서를 지키는 일대일 짝(DP)이었는데 휴일이 더 촘촘한 시간대에서 짝이 최대 40분 밀렸고,
