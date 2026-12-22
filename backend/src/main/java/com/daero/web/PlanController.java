@@ -268,14 +268,17 @@ public class PlanController {
         java.util.Set<java.util.Set<String>> tried = new java.util.HashSet<>();
         List<RaptorRouter.Result> out = new ArrayList<>();
         int runs = 0;
-        for (int qi = 0; qi < queue.size() && out.size() < want && runs < MAX_ALT_RUNS && System.nanoTime() < deadline; qi++) {
+        long lastRun = 0; // 직전 재탐색에 든 시간 — 이번 걸 돌리면 한도를 넘을 것 같으면 시작하지 않아요(운영 실측 1.5초 → 줄임)
+        for (int qi = 0; qi < queue.size() && out.size() < want && runs < MAX_ALT_RUNS && System.nanoTime() + lastRun < deadline; qi++) {
             RaptorRouter.Result r = (RaptorRouter.Result) queue.get(qi)[0];
             String main = mainRoute(r);
             if (main == null) continue;
             RaptorRouter.Avoid av = ((RaptorRouter.Avoid) queue.get(qi)[1]).withRoute(main);
             if (!tried.add(av.routes())) continue;
             runs++;
+            long t0 = System.nanoTime();
             List<RaptorRouter.Result> js = new ArrayList<>(router.journeys(ss, sa, ds, de, departSec, false, dayType, av));
+            lastRun = System.nanoTime() - t0;
             js.sort(Comparator.comparingInt(router::score));
             int took = 0; // 한 번 찾을 때 새 경로를 둘까지 집어 다시 찾는 횟수를 줄여요(대안 4개 요청 0.85초 → 실측 아래)
             for (RaptorRouter.Result j : js) {
