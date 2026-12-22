@@ -45,6 +45,15 @@ public class TagoClient {
         return !serviceKey.isBlank();
     }
 
+    /** 원본을 부르지 않고 maxAgeMs 안에 받아 둔 결과만 돌려줘요. 없으면 null. */
+    public RealtimeLookup.Aged peek(String cityCode, String nodeId, long maxAgeMs) {
+        if (cityCode == null || nodeId == null) return null;
+        Cached c = cache.get(cityCode + "|" + nodeId);
+        if (c == null) return null;
+        long age = System.currentTimeMillis() - c.ts;
+        return age <= maxAgeMs ? new RealtimeLookup.Aged(c.result, age) : null;
+    }
+
     /** 정류소(cityCode, nodeId)의 실시간 도착 목록. 미설정/실패 시 빈 목록(캐시 있으면 캐시). */
     public List<BusArrival> arrivals(String cityCode, String nodeId) {
         return lookup(cityCode, nodeId).arrivals();

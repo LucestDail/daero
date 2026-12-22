@@ -32,7 +32,7 @@ Base URL: `https://daero.duckdns.org` (공개 서버) · 자가호스팅은 `htt
 | `toLat`, `toLon` | double | 도착 좌표 |
 | `time` | string | 출발 시각 `HH:MM` (미지정 시 현재 시각 KST) |
 | `date` | string | 출발 날짜 `YYYY-MM-DD` 또는 `YYYYMMDD` (미지정 시 오늘 KST, 2017~2030년). 평일·토요일·휴일(일요일·공휴일)을 가려요 |
-| `alternatives` | int | 대안 경로 수 0~10 (기본 1) |
+| `alternatives` | int | 대안 경로 수 0~10 (기본 1). 파레토 경로로 모자라면 이미 쓴 주요 노선을 빼고 더 찾아 채워요(`다른 노선`) |
 
 - 좌표는 소수 4자리(약 11m)로 반올림해서 계산해요.
 - **결과 캐시**: 같은 질의(반올림한 좌표, 출발 시각의 분, 날짜, `alternatives`)는 3분 동안 저장한 결과로 답하고 `"cached": true` 를 붙여요.
@@ -75,6 +75,7 @@ Base URL: `https://daero.duckdns.org` (공개 서버) · 자가호스팅은 `htt
 - 서울(도시코드 11)은 서울시 버스도착 API(`SEOUL_BUS_KEY`), 그 밖은 TAGO.
 - 요청 출발 시각이 **지금 ±30분 안일 때만** 붙여요. 미래·과거 조회에는 붙이지 않아요.
 - 1.5초 안에 못 받으면 실시간 없이 응답해요(2026-12-21 0.9초 → 1.5초: 시도의 45%가 0.9초를 넘겨 빠졌어요). 원본이 연속 5번 실패하면 60초 동안 부르지 않아요.
+- 같은 정류장을 60초 안에 누가 받아 뒀으면 기다리지 않고 그 결과를 지난 시간만큼 당겨 붙여요(`realtimeAgeSec`). 15초가 지난 결과면 뒤에서 새로 받아 둬요(2026-12-22, `daero.realtime.share-ms`).
 ### `GET /api/gtfs/stats` · `GET /api/gtfs/timetable` — 적재/빌드 상태
 `stats` 에는 `realtime`(조회·성공·버스 없음·정류장 모름·실패·늦음·차단 수, 기동 후 누적), `railFare`(열차 조회·맞춤·그날 없음), `planCache`(크기·적중),
 `dayTypes`(요일별 패턴 유무)·`holidays`(아는 공휴일 수)가 들어 있어요. `timetable` 의 `patternsByDays` 는 평일만·토요일만·휴일만·모든 요일 패턴 수예요.

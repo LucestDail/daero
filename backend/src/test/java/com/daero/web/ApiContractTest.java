@@ -231,4 +231,14 @@ class ApiContractTest {
         org.assertj.core.api.Assertions.assertThat(opts.get(0).get("tag")).isEqualTo("추천");
         org.assertj.core.api.Assertions.assertThat(opts.get(1).get("tag")).isEqualTo("대안");
     }
+
+    @Test
+    void 첫_차를_오래_기다려야_하면_걷기를_추천한다() throws Exception {
+        // S1→S6 은 4.4km. 06:00 에는 첫 버스가 08:00 이라 2시간을 기다려요 → 걸어서 62분이 더 빨라요
+        mvc.perform(get("/api/plan").param("fromStop", "S1").param("toStop", "S6").param("time", "06:00").param("alternatives", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.options[0].tag").value("추천"))
+                .andExpect(jsonPath("$.options[0].legs[0].mode").value("WALK"))
+                .andExpect(jsonPath("$.options[0].durationMin").value(62));
+    }
 }

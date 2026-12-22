@@ -1,0 +1,4 @@
+trip_id,route_id,service_id,trip_headsign
+T_7007_A,BR_001,SVC_ALL,C정류장행
+T_7007_B,BR_001,SVC_ALL,C정류장행
+T_9000_A,BR_002,SVC_ALL,C정류장행

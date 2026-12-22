@@ -24,6 +24,9 @@ public record RealtimeLookup(Status status, List<BusArrival> arrivals, String de
         DISABLED
     }
 
+    /** 캐시에 받아 둔 결과와 받은 지 지난 시간(ms). 여러 경로 요청이 같은 정류장 결과를 나눠 쓸 때 써요. */
+    public record Aged(RealtimeLookup result, long ageMs) {}
+
     public static RealtimeLookup of(List<BusArrival> list, String detail) {
         return new RealtimeLookup(list.isEmpty() ? Status.NO_ARRIVALS : Status.OK, list, detail);
     }

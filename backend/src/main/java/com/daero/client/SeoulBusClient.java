@@ -51,6 +51,15 @@ public class SeoulBusClient {
         return lookup(arsId).arrivals();
     }
 
+    /** 원본을 부르지 않고 maxAgeMs 안에 받아 둔 결과만 돌려줘요. 없으면 null. */
+    public RealtimeLookup.Aged peek(String arsId, long maxAgeMs) {
+        if (arsId == null) return null;
+        Cached c = cache.get(arsId);
+        if (c == null) return null;
+        long age = System.currentTimeMillis() - c.ts;
+        return age <= Math.min(maxAgeMs, c.ttl * 4) ? new RealtimeLookup.Aged(c.result, age) : null;
+    }
+
     /**
      * arsId 정류소 조회 + 결과 종류. 응답 헤더(msgHeader.headerCd)를 보고 실패와 "버스 없음"을 나눈다.
      * 정상·버스 없음은 15초, 정류장 모름(headerCd 4)은 10분 캐시한다. 실패는 캐시하지 않는다.

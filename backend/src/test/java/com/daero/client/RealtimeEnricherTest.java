@@ -104,6 +104,24 @@ class RealtimeEnricherTest {
     }
 
     @Test
+    void 받아_둔_정류장_결과는_기다리지_않고_당겨서_붙인다() throws Exception {
+        FakeTago tago = new FakeTago() {
+            @Override public RealtimeLookup.Aged peek(String cityCode, String nodeId, long maxAgeMs) {
+                return new RealtimeLookup.Aged(RealtimeLookup.of(List.of(new BusArrival("26", "일반", 2, 180)), "00"), 30_000);
+            }
+        };
+        enricher = new RealtimeEnricher(new FakeStops("21"), tago, new FakeSeoul(), 2, 4, 2000, 30, 5, 60_000);
+        List<Map<String, Object>> legs = legs("26");
+        assertThat(enricher.enrich(legs, today(), nowSec())).isTrue();
+        // 30초 전에 받은 «3분 뒤»는 지금 2분 30초 뒤예요
+        assertThat(legs.get(1)).containsEntry("realtimeSec", 150).containsEntry("realtimeAgeSec", 30).containsEntry("realtimeMin", 3);
+        // 15초 넘게 지난 결과라 뒤에서 한 번 새로 받아요
+        for (int i = 0; i < 100 && tago.calls.get() == 0; i++) Thread.sleep(20);
+        assertThat(tago.calls.get()).isEqualTo(1);
+        assertThat(enricher.stats()).containsEntry("shared", 1L);
+    }
+
+    @Test
     void 서울은_서울_API에_0채운_arsId로() {
         FakeSeoul seoul = new FakeSeoul();
         enricher = new RealtimeEnricher(new FakeStops("11"), new FakeTago(), seoul, 2, 4, 2000, 30, 5, 60_000);

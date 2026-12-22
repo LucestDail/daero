@@ -29,9 +29,36 @@ public class RaptorRouter {
 
     private final TimetableBuilder builder;
 
+    /** 구간 하나. pattern·trip 은 탄 운행(도보·바깥에서 만든 구간은 -1) — 그날 안 다니는 열차를 막을 때 써요. */
     public record Leg(String mode, String routeName,
                       String fromStopId, String fromName, String toStopId, String toName,
-                      int depSec, int arrSec, List<double[]> path) {}
+                      int depSec, int arrSec, List<double[]> path, int pattern, int trip) {
+        public Leg(String mode, String routeName, String fromStopId, String fromName, String toStopId, String toName,
+                   int depSec, int arrSec, List<double[]> path) {
+            this(mode, routeName, fromStopId, fromName, toStopId, toName, depSec, arrSec, path, -1, -1);
+        }
+    }
+
+    /**
+     * 탐색에서 피할 것. routes 는 노선 이름(그 노선의 모든 운행 묶음), trips 는 {@link #tripKey} 로 만든 운행 하나.
+     * 대안을 더 찾을 때 이미 쓴 노선을 빼고, 그날 다니지 않는 열차(KTDB 평일 시각표에만 있는 것)를 막을 때 써요.
+     */
+    public record Avoid(java.util.Set<String> routes, java.util.Set<Long> trips) {
+        public static final Avoid NONE = new Avoid(java.util.Set.of(), java.util.Set.of());
+        public Avoid withRoute(String route) {
+            java.util.Set<String> r = new java.util.HashSet<>(routes); r.add(route);
+            return new Avoid(java.util.Set.copyOf(r), trips);
+        }
+        public Avoid withTrips(java.util.Collection<Long> more) {
+            java.util.Set<Long> t = new java.util.HashSet<>(trips); t.addAll(more);
+            return new Avoid(routes, java.util.Set.copyOf(t));
+        }
+        public boolean isEmpty() { return routes.isEmpty() && trips.isEmpty(); }
+    }
+
+    public static long tripKey(int pattern, int trip) {
+        return ((long) pattern << 32) | (trip & 0xffffffffL);
+    }
 
     public record Result(boolean found, int arrivalSec, int durationSec, int transfers, List<Leg> legs) {}
 
@@ -121,9 +148,15 @@ public class RaptorRouter {
      */
     public List<Result> journeys(int[] srcStops, int[] srcAccessSec, int[] dstStops, int[] dstEgressSec,
                                  int departSec, boolean railOnly, int day) {
+        return journeys(srcStops, srcAccessSec, dstStops, dstEgressSec, departSec, railOnly, day, Avoid.NONE);
+    }
+
+    /** {@link #journeys} 와 같고, avoid 에 적은 노선·운행은 타지 않아요. */
+    public List<Result> journeys(int[] srcStops, int[] srcAccessSec, int[] dstStops, int[] dstEgressSec,
+                                 int departSec, boolean railOnly, int day, Avoid avoid) {
         Timetable tt = builder.getTimetable();
         if (tt == null) return List.of();
-        Ctx ctx = run(tt, srcStops, srcAccessSec, departSec, railOnly, day);
+        Ctx ctx = run(tt, srcStops, srcAccessSec, departSec, railOnly, day, avoid == null ? Avoid.NONE : avoid);
         try {
             // 라운드별로 도착 최소 dst 를 잡고, 라운드가 늘수록 더 이른 도착이면 새 파레토 점.
             List<Result> out = new ArrayList<>();
@@ -150,9 +183,15 @@ public class RaptorRouter {
 
     private static final int BUS_ORD = Route.Mode.BUS.ordinal();
 
-    /** 라운드 루프 실행 → 라벨·부모포인터 채운 Ctx. railOnly 면 버스 패턴 스캔 제외, day 에 안 다니는 패턴 제외. */
-    private Ctx run(Timetable tt, int[] srcStops, int[] srcAccessSec, int departSec, boolean railOnly, int day) {
+    /** 라운드 루프 실행 → 라벨·부모포인터 채운 Ctx. railOnly 면 버스 패턴 스캔 제외, day 에 안 다니는 패턴 제외, avoid 노선·운행 제외. */
+    private Ctx run(Timetable tt, int[] srcStops, int[] srcAccessSec, int departSec, boolean railOnly, int day, Avoid avoid) {
         int nStops = tt.nStops, R = MAX_ROUNDS;
+        boolean[] avoidPat = null;
+        if (!avoid.routes().isEmpty()) {
+            avoidPat = new boolean[tt.nPatterns];
+            for (int p = 0; p < tt.nPatterns; p++) avoidPat[p] = avoid.routes().contains(tt.patternRouteName[p]);
+        }
+        java.util.Set<Long> avoidTrips = avoid.trips();
         Ctx c = borrow(nStops, R);
         c.R = R; c.departSec = departSec;
 
@@ -175,6 +214,7 @@ public class RaptorRouter {
                     int p = tt.stopPatId[j], pos = tt.stopPatPos[j];
                     if (railOnly && tt.patternMode[p] == BUS_ORD) continue; // 버스 제외
                     if (!tt.runsOn(p, day)) continue;                        // 그날 안 다니는 운행 묶음
+                    if (avoidPat != null && avoidPat[p]) continue;           // 대안 찾기에서 뺀 노선
                     if (patternEntry[p] == -1) { patternEntry[p] = pos; touched.add(p); }
                     else if (pos < patternEntry[p]) patternEntry[p] = pos;
                 }
@@ -200,7 +240,7 @@ public class RaptorRouter {
                         }
                     }
                     if (prev[stop] != INF) {
-                        int nt = earliestTrip(tt, base, L, T, i, prev[stop], p, day);
+                        int nt = earliestTrip(tt, base, L, T, i, prev[stop], p, day, avoidTrips);
                         if (nt != -1 && (trip == -1 || nt < trip)) { trip = nt; boardPos = i; boardStop = stop; }
                     }
                 }
@@ -247,7 +287,7 @@ public class RaptorRouter {
                     path.add(new double[]{tt.lat[s], tt.lon[s]});
                 }
                 legs.add(new Leg(mode, tt.patternRouteName[p], tt.stopId[from], tt.stopName[from],
-                        tt.stopId[cur], tt.stopName[cur], depSec, arrSec, path));
+                        tt.stopId[cur], tt.stopName[cur], depSec, arrSec, path, p, ti));
                 cur = from; ck = ck - 1;
             } else {
                 legs.add(new Leg("WALK", "", tt.stopId[from], tt.stopName[from],
@@ -284,8 +324,8 @@ public class RaptorRouter {
         return out;
     }
 
-    /** stop i 에서 time 이후 떠나는 첫 운행 중 day 에 다니는 것. 없으면 -1. */
-    private int earliestTrip(Timetable tt, int base, int L, int T, int i, int time, int p, int day) {
+    /** stop i 에서 time 이후 떠나는 첫 운행 중 day 에 다니고 막지 않은 것. 없으면 -1. */
+    private int earliestTrip(Timetable tt, int base, int L, int T, int i, int time, int p, int day, java.util.Set<Long> avoidTrips) {
         int lo = 0, hi = T - 1, res = -1;
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
@@ -294,7 +334,8 @@ public class RaptorRouter {
             else lo = mid + 1;
         }
         if (res < 0) return -1;
-        while (res < T && !tt.tripRunsOn(p, res, day)) res++; // 그날 안 다니는 운행(버스 주말 감회 등)은 건너뜀
+        while (res < T && (!tt.tripRunsOn(p, res, day)                       // 그날 안 다니는 운행(버스 주말 감회 등)
+                || (!avoidTrips.isEmpty() && avoidTrips.contains(tripKey(p, res))))) res++; // 막은 운행(그날 없는 열차)
         return res < T ? res : -1;
     }
 }

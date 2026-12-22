@@ -4,6 +4,8 @@ import com.daero.gtfs.GtfsLoader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import java.nio.file.Paths;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,6 +58,56 @@ class RaptorRouterTest {
         assertThat(r.arrivalSec()).isEqualTo(8 * 3600 + 25 * 60); // 08:25
         assertThat(r.transfers()).isEqualTo(1);
         assertThat(r.legs()).isNotEmpty();
+    }
+
+    /** mini-alt: S1→S3 에 7007(08:00·08:30 출발, 10분)과 9000(08:05 출발, 15분) 두 노선이 있어요. */
+    private RaptorRouter altRouter(Timetable[] out) throws Exception {
+        String alt = Paths.get(getClass().getResource("/mini-alt").toURI()).toString();
+        GtfsLoader loader = new GtfsLoader(alt, "");
+        loader.loadOnStartup();
+        TimetableBuilder builder = new TimetableBuilder(loader, "");
+        builder.build();
+        out[0] = builder.getTimetable();
+        return new RaptorRouter(builder);
+    }
+
+    @Test
+    void 노선을_빼면_다른_노선으로_찾는다() throws Exception {
+        Timetable[] t = new Timetable[1];
+        RaptorRouter r = altRouter(t);
+        int[] src = {t[0].stopIndex.get("S1")}, dst = {t[0].stopIndex.get("S3")}, zero = {0};
+        List<RaptorRouter.Result> best = r.journeys(src, zero, dst, zero, DEPART_0750, false, Timetable.DAY_WEEKDAY);
+        assertThat(best).isNotEmpty();
+        assertThat(best.get(0).legs().get(0).routeName()).isEqualTo("7007");
+        assertThat(best.get(0).arrivalSec()).isEqualTo(8 * 3600 + 10 * 60);
+
+        List<RaptorRouter.Result> alt = r.journeys(src, zero, dst, zero, DEPART_0750, false, Timetable.DAY_WEEKDAY,
+                RaptorRouter.Avoid.NONE.withRoute("7007"));
+        assertThat(alt).isNotEmpty();
+        assertThat(alt.get(0).legs()).noneMatch(l -> "7007".equals(l.routeName()));
+        assertThat(alt.get(0).arrivalSec()).isEqualTo(8 * 3600 + 20 * 60); // 9000 이 08:20 도착
+    }
+
+    @Test
+    void 막은_운행은_건너뛰고_다음_운행을_탄다() throws Exception {
+        Timetable[] t = new Timetable[1];
+        RaptorRouter r = altRouter(t);
+        int[] src = {t[0].stopIndex.get("S1")}, dst = {t[0].stopIndex.get("S3")}, zero = {0};
+        RaptorRouter.Leg first = r.journeys(src, zero, dst, zero, DEPART_0750, false, Timetable.DAY_WEEKDAY).get(0).legs().get(0);
+        assertThat(first.pattern()).isNotNegative();
+        assertThat(first.depSec()).isEqualTo(8 * 3600);
+
+        // 08:00 7007 운행을 막으면(그날 없는 열차 같은 경우) 9000(08:20 도착)이 7007 다음 운행(08:40)보다 먼저예요
+        RaptorRouter.Avoid avoid = RaptorRouter.Avoid.NONE.withTrips(List.of(RaptorRouter.tripKey(first.pattern(), first.trip())));
+        List<RaptorRouter.Result> js = r.journeys(src, zero, dst, zero, DEPART_0750, false, Timetable.DAY_WEEKDAY, avoid);
+        assertThat(js).isNotEmpty();
+        assertThat(js.get(0).arrivalSec()).isEqualTo(8 * 3600 + 20 * 60);
+        assertThat(js.get(0).legs()).noneMatch(l -> l.pattern() == first.pattern() && l.trip() == first.trip());
+
+        // 9000 도 빼면 7007 의 다음 운행(08:30 출발)을 타요
+        List<RaptorRouter.Result> later = r.journeys(src, zero, dst, zero, DEPART_0750, false, Timetable.DAY_WEEKDAY,
+                avoid.withRoute("9000"));
+        assertThat(later.get(0).legs().get(0).depSec()).isEqualTo(8 * 3600 + 30 * 60);
     }
 
     @Test

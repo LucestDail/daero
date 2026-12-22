@@ -160,17 +160,47 @@ public class PlanController {
                                        double fLat, double fLon, double tLat, double tLon,
                                        int departSec, java.time.LocalDate day, int alts) {
         int dayType = holidays.dayType(day);
-        Object[] found = gate.run(() -> {
-            long t0 = System.nanoTime();
-            return new Object[]{router.journeys(ss, sa, ds, de, departSec, false, dayType),
-                    router.journeys(ss, sa, ds, de, departSec, true, dayType), (System.nanoTime() - t0) / 1_000_000};
-        });
-        long queryMs = (Long) found[2];
-        @SuppressWarnings("unchecked") List<RaptorRouter.Result> normal = (List<RaptorRouter.Result>) found[0];
-        @SuppressWarnings("unchecked") List<RaptorRouter.Result> rail = (List<RaptorRouter.Result>) found[1];
-        RaptorRouter.Result walk = walkJourney(fLat, fLon, tLat, tLon, departSec);
-        prefetchRail(normal, rail, day);
-        Map<String, Object> m = renderTagged(tt, normal, rail, walk, departSec, alts, queryMs, day);
+        RaptorRouter.Avoid avoid = RaptorRouter.Avoid.NONE;
+        List<RaptorRouter.Result> normal = List.of(), rail = List.of();
+        long queryMs = 0;
+        // KTDB 철도 시각표는 «평일 하루»라 그날 없는 열차가 섞여요(12월 실측 28%). 그날 열차 목록과 맞지 않는 운행은
+        // 막고 다시 찾아, 실제로 다니는 열차로 도착 시각과 운임을 다시 계산해요(최대 PHANTOM_ROUNDS 번).
+        for (int round = 0; ; round++) {
+            final RaptorRouter.Avoid av = avoid;
+            Object[] found = gate.run(() -> {
+                long t0 = System.nanoTime();
+                return new Object[]{router.journeys(ss, sa, ds, de, departSec, false, dayType, av),
+                        router.journeys(ss, sa, ds, de, departSec, true, dayType, av), (System.nanoTime() - t0) / 1_000_000};
+            });
+            @SuppressWarnings("unchecked") List<RaptorRouter.Result> n0 = (List<RaptorRouter.Result>) found[0];
+            @SuppressWarnings("unchecked") List<RaptorRouter.Result> r0 = (List<RaptorRouter.Result>) found[1];
+            normal = n0; rail = r0; queryMs += (Long) found[2];
+            prefetchRail(normal, rail, day);
+            if (round >= PHANTOM_ROUNDS) break;
+            java.util.Set<Long> phantom = phantomTrips(normal, rail, day);
+            if (phantom.isEmpty() || avoid.trips().containsAll(phantom)) break;
+            avoid = avoid.withTrips(phantom);
+        }
+        RaptorRouter.Result walk = walkJourney(fLat, fLon, tLat, tLon, departSec, MAX_WALK_M);
+        RaptorRouter.Result walkFar = walkJourney(fLat, fLon, tLat, tLon, departSec, MAX_WALK_LONG_WAIT_M);
+
+        // 파레토 경로(도착이 빠르거나 환승이 적은 것)만으로는 대안이 모자라요. 요청 수에 못 미치면 이미 쓴
+        // 주요 노선을 빼고 더 찾아 채워요(12-22 실측: 대안 4개 요청 31건 중 다 받은 건 1건).
+        List<RaptorRouter.Result> extra = List.of();
+        int have = distinct(normal, rail, walk);
+        if (alts + 1 > have && !normal.isEmpty()) {
+            final RaptorRouter.Avoid av = avoid;
+            final List<RaptorRouter.Result> n0 = normal, r0 = rail;
+            final int want = alts + 1 - have;
+            Object[] more = gate.run(() -> {
+                long t0 = System.nanoTime();
+                return new Object[]{moreAlternatives(ss, sa, ds, de, departSec, dayType, av, n0, r0, want), (System.nanoTime() - t0) / 1_000_000};
+            });
+            @SuppressWarnings("unchecked") List<RaptorRouter.Result> e0 = (List<RaptorRouter.Result>) more[0];
+            extra = e0; queryMs += (Long) more[1];
+            prefetchRail(extra, List.of(), day);
+        }
+        Map<String, Object> m = renderTagged(tt, normal, rail, extra, walk, walkFar, departSec, alts, queryMs, day);
         m.put("date", day.toString());
         m.put("day", holidays.label(day));
         m.put("dayType", dayType == Timetable.DAY_HOLIDAY ? "holiday" : dayType == Timetable.DAY_SATURDAY ? "saturday" : "weekday");
@@ -179,6 +209,83 @@ public class PlanController {
                     ? "도시철도는 그날(" + holidays.label(day) + ") 시각표, 버스는 평일 시각표 기준이에요. 철도는 그날 운행 열차로 확인해요"
                     : "평일 시각표 기준이에요. 주말·공휴일엔 배차가 더 길 수 있어요");
         return m;
+    }
+
+    /** 그날 없는 열차를 막고 다시 찾는 횟수. 대안 채우기는 노선 빼기 MAX_ALT_RUNS 번, MAX_ALT_MS 안에서만 해요. */
+    static final int PHANTOM_ROUNDS = 2, MAX_ALT_RUNS = 6;
+    static final long MAX_ALT_MS = 700; // 운영(2코어)은 맥보다 두 배쯤 느려요. 대안 요청이 몰려도 게이트를 오래 쥐지 않게
+
+    /** 그날 열차 목록을 받은 철도 구간 중 KTDB 시각에 맞는 열차가 없는 운행(막을 것). 목록이 없거나 비면 막지 않아요. */
+    private java.util.Set<Long> phantomTrips(List<RaptorRouter.Result> normal, List<RaptorRouter.Result> rail, java.time.LocalDate day) {
+        java.util.Set<Long> out = new java.util.HashSet<>();
+        if (!railFares.isEnabled()) return out;
+        for (List<RaptorRouter.Result> rs : List.of(normal, rail))
+            for (RaptorRouter.Result r : rs)
+                for (RaptorRouter.Leg l : r.legs()) {
+                    if (!"RAIL".equals(l.mode()) || l.pattern() < 0) continue;
+                    String a = com.daero.client.RailFares.stationId(l.fromStopId()), b = com.daero.client.RailFares.stationId(l.toStopId());
+                    if (a == null || b == null) continue;
+                    int off = l.depSec() / 86400;
+                    List<com.daero.client.RailFares.Train> trains = railFares.cached(a, b, day.plusDays(off));
+                    if (trains == null || trains.isEmpty()) continue;
+                    if (com.daero.client.RailFares.match(trains, l.depSec() - off * 86400) == null)
+                        out.add(RaptorRouter.tripKey(l.pattern(), l.trip()));
+                }
+        return out;
+    }
+
+    /** 서로 다른 경로 수(중복·도보 포함). */
+    private int distinct(List<RaptorRouter.Result> normal, List<RaptorRouter.Result> rail, RaptorRouter.Result walk) {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (RaptorRouter.Result r : normal) keys.add(key(r));
+        for (RaptorRouter.Result r : rail) keys.add(key(r));
+        if (walk != null) keys.add(key(walk));
+        return keys.size();
+    }
+
+    /** 가장 오래 타는 구간의 노선 이름(대안을 찾을 때 뺄 노선). 대중교통이 없으면 null. */
+    static String mainRoute(RaptorRouter.Result r) {
+        RaptorRouter.Leg best = null;
+        for (RaptorRouter.Leg l : r.legs())
+            if (!"WALK".equals(l.mode()) && (best == null || l.arrSec() - l.depSec() > best.arrSec() - best.depSec())) best = l;
+        return best == null ? null : best.routeName();
+    }
+
+    /**
+     * 추천에 가까운 경로부터 주요 노선을 하나씩 더 빼며 다시 찾아, 아직 없던 경로를 want 개까지 모아요.
+     * 뺀 노선은 그 경로에서 이어 갈 때 계속 빼요(같은 경로로 되돌아오지 않게).
+     */
+    private List<RaptorRouter.Result> moreAlternatives(int[] ss, int[] sa, int[] ds, int[] de, int departSec, int dayType,
+                                                       RaptorRouter.Avoid base, List<RaptorRouter.Result> normal,
+                                                       List<RaptorRouter.Result> rail, int want) {
+        long deadline = System.nanoTime() + MAX_ALT_MS * 1_000_000L;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        List<Object[]> queue = new ArrayList<>(); // [Result, Avoid]
+        List<RaptorRouter.Result> start = new ArrayList<>(normal);
+        start.addAll(rail);
+        start.sort(Comparator.comparingInt(router::score));
+        for (RaptorRouter.Result r : start) if (seen.add(key(r))) queue.add(new Object[]{r, base});
+        java.util.Set<java.util.Set<String>> tried = new java.util.HashSet<>();
+        List<RaptorRouter.Result> out = new ArrayList<>();
+        int runs = 0;
+        for (int qi = 0; qi < queue.size() && out.size() < want && runs < MAX_ALT_RUNS && System.nanoTime() < deadline; qi++) {
+            RaptorRouter.Result r = (RaptorRouter.Result) queue.get(qi)[0];
+            String main = mainRoute(r);
+            if (main == null) continue;
+            RaptorRouter.Avoid av = ((RaptorRouter.Avoid) queue.get(qi)[1]).withRoute(main);
+            if (!tried.add(av.routes())) continue;
+            runs++;
+            List<RaptorRouter.Result> js = new ArrayList<>(router.journeys(ss, sa, ds, de, departSec, false, dayType, av));
+            js.sort(Comparator.comparingInt(router::score));
+            int took = 0; // 한 번 찾을 때 새 경로를 둘까지 집어 다시 찾는 횟수를 줄여요(대안 4개 요청 0.85초 → 실측 아래)
+            for (RaptorRouter.Result j : js) {
+                if (!seen.add(key(j))) continue;
+                out.add(j);
+                queue.add(new Object[]{j, av});
+                if (++took >= 2 || out.size() >= want) break;
+            }
+        }
+        return out;
     }
 
     /** 철도 구간(출발역·도착역·날짜)을 모아 한꺼번에 받아 둔다. */
@@ -246,7 +353,8 @@ public class PlanController {
      * 우선순위: 추천(환승 페널티 최소) → 지하철·철도 우선 → 환승 최소 → 나머지 파레토(빠름 순).
      */
     private Map<String, Object> renderTagged(Timetable tt, List<RaptorRouter.Result> normal,
-                                             List<RaptorRouter.Result> rail, RaptorRouter.Result walk,
+                                             List<RaptorRouter.Result> rail, List<RaptorRouter.Result> extra,
+                                             RaptorRouter.Result walk, RaptorRouter.Result walkFar,
                                              int departSec, int maxAlts, long queryMs, java.time.LocalDate day) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("queryMs", queryMs);
@@ -259,6 +367,13 @@ public class PlanController {
         primaryCands.addAll(rail);
         if (walk != null) primaryCands.add(walk);
         RaptorRouter.Result primary = minScore(primaryCands);
+        // 걸어서 더 빨리(같이) 닿으면 걷기를 추천해요. 첫 차를 오래 기다려야 하면(심야 등) 6km 까지 걷기도 견줘요.
+        if (walk != null && primary != walk && walk.arrivalSec() <= primary.arrivalSec()) primary = walk;
+        if (walkFar != null && walk == null && firstWaitSec(primary, departSec) >= LONG_WAIT_SEC
+                && walkFar.arrivalSec() < primary.arrivalSec()) {
+            primary = walkFar;
+            walk = walkFar;
+        }
         List<Map<String, Object>> opts = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
         opts.add(oneJourney(tt, primary, departSec, "추천", day)); // 실시간은 respond() 에서 추천에만
@@ -272,6 +387,7 @@ public class PlanController {
         if (!normal.isEmpty()) cands.add(new Object[]{normal.get(0), "환승 최소"}); // 파레토 첫=환승 최소
         for (int i = normal.size() - 1; i >= 0; i--) cands.add(new Object[]{normal.get(i), "대안"}); // 빠른 순
         for (RaptorRouter.Result r : rail) cands.add(new Object[]{r, "철도 대안"});
+        for (RaptorRouter.Result r : extra) cands.add(new Object[]{r, "다른 노선"});
 
         int primDur = primary.durationSec();
         for (Object[] c : cands) {
@@ -331,11 +447,14 @@ public class PlanController {
     }
 
     private static final double MAX_WALK_M = 2500; // 이 거리 이내면 직접 도보를 후보로 제시
+    /** 첫 차를 LONG_WAIT_SEC 넘게 기다려야 할 때만 이 거리까지 걷기를 견줘요(심야 등). */
+    private static final double MAX_WALK_LONG_WAIT_M = 6000;
+    static final int LONG_WAIT_SEC = 40 * 60;
 
-    /** 출발→도착 직접 도보 여정. 너무 멀면(2.5km 초과) null. */
-    private RaptorRouter.Result walkJourney(double fromLat, double fromLon, double toLat, double toLon, int departSec) {
+    /** 출발→도착 직접 도보 여정. maxM 보다 멀면 null. */
+    private RaptorRouter.Result walkJourney(double fromLat, double fromLon, double toLat, double toLon, int departSec, double maxM) {
         double dist = Timetable.distanceMeters(fromLat, fromLon, toLat, toLon);
-        if (dist > MAX_WALK_M) return null;
+        if (dist > maxM) return null;
         int walkSec = (int) Math.round(dist / WALK_SPEED);
         List<double[]> path = List.of(new double[]{fromLat, fromLon}, new double[]{toLat, toLon});
         RaptorRouter.Leg leg = new RaptorRouter.Leg("WALK", "", "", "출발지", "", "도착지", departSec, departSec + walkSec, path);
@@ -361,6 +480,12 @@ public class PlanController {
         return best;
     }
 
+    /** 출발 시각부터 첫 대중교통이 떠날 때까지(접근 도보 포함). 대중교통이 없으면 0. */
+    static int firstWaitSec(RaptorRouter.Result r, int departSec) {
+        for (RaptorRouter.Leg l : r.legs()) if (!"WALK".equals(l.mode())) return Math.max(0, l.depSec() - departSec);
+        return 0;
+    }
+
     private boolean usesRail(RaptorRouter.Result r) {
         return r.legs().stream().anyMatch(l -> "SUBWAY".equals(l.mode()) || "RAIL".equals(l.mode()));
     }
@@ -375,6 +500,15 @@ public class PlanController {
         int urban = estimateFare(tt, r);
         m.put("estimatedFareKrw", urban);
         m.put("modes", r.legs().stream().map(RaptorRouter.Leg::mode).filter(x -> !"WALK".equals(x)).distinct().toList());
+        int wait = firstWaitSec(r, departSec);
+        if (wait >= LONG_WAIT_SEC) { // 막차가 끊겼거나 배차가 아주 긴 곳 — 소요 시간 대부분이 기다림이에요
+            RaptorRouter.Leg ride = r.legs().stream().filter(l -> !"WALK".equals(l.mode())).findFirst().orElseThrow();
+            int h = (departSec % 86400) / 3600, min = Math.round(wait / 60f);
+            m.put("firstWaitMin", min);
+            m.put("waitNote", (h >= 23 || h < 5)
+                    ? "막차가 끊겨 첫차(" + fmt(ride.depSec()) + ")까지 " + min + "분 기다려요"
+                    : "타는 차가 " + fmt(ride.depSec()) + "에 떠나서 " + min + "분 기다려요");
+        }
         List<Map<String, Object>> legs = new ArrayList<>();
         int railFare = 0;
         boolean railAll = true, anyRail = false, notRunning = false;

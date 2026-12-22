@@ -59,15 +59,27 @@ public class RealtimeEnricher {
     private final LongAdder rejected = new LongAdder();     // 풀·대기열 가득 → 생략
     private final LongAdder breakerSkipped = new LongAdder(); // 차단기 열림 → 생략
     private final LongAdder outsideWindow = new LongAdder();  // 요청 시각이 지금 근처가 아님 → 생략
+    private final LongAdder shared = new LongAdder();          // 다른 요청이 받아 둔 정류장 결과를 바로 씀
+    private final long shareMs;
+    /** 받은 지 이만큼 지난 공유 결과는 쓰면서 뒤에서 새로 받아요(원본 캐시 TTL 과 같아요). */
+    static final long FRESH_MS = 15_000;
 
+    public RealtimeEnricher(TagoStopIndex stops, TagoClient tago, SeoulBusClient seoul,
+                            int threads, int queue, long waitMs, int windowMin, int breakerFailures, long breakerOpenMs) {
+        this(stops, tago, seoul, threads, queue, waitMs, windowMin, breakerFailures, breakerOpenMs, 60_000);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public RealtimeEnricher(TagoStopIndex stops, TagoClient tago, SeoulBusClient seoul,
                             @Value("${daero.realtime.threads:4}") int threads,
                             @Value("${daero.realtime.queue:32}") int queue,
                             @Value("${daero.realtime.wait-ms:1500}") long waitMs,
                             @Value("${daero.realtime.window-min:30}") int windowMin,
                             @Value("${daero.realtime.breaker-failures:5}") int breakerFailures,
-                            @Value("${daero.realtime.breaker-open-ms:60000}") long breakerOpenMs) {
+                            @Value("${daero.realtime.breaker-open-ms:60000}") long breakerOpenMs,
+                            @Value("${daero.realtime.share-ms:60000}") long shareMs) {
         this.stops = stops;
+        this.shareMs = shareMs;
         this.tago = tago;
         this.seoul = seoul;
         this.waitMs = waitMs;
@@ -127,6 +139,15 @@ public class RealtimeEnricher {
         boolean isSeoul = "11".equals(cityCode);
         if (isSeoul ? !seoul.isEnabled() : !tago.isEnabled()) return false;
         CircuitBreaker breaker = isSeoul ? seoulBreaker : tagoBreaker;
+
+        // 같은 정류장을 shareMs 안에 누가 받아 뒀으면 기다리지 않고 바로 붙여요(지난 시간만큼 도착을 당겨요).
+        // 원본이 느려 «늦음»으로 빠지던 요청도 앞선 요청이 끝까지 받아 둔 결과를 써요(2026-12-22).
+        RealtimeLookup.Aged hit = isSeoul ? seoul.peek(arsId, shareMs) : tago.peek(cityCode, nodeId, shareMs);
+        if (hit != null && hit.result().status() != RealtimeLookup.Status.ERROR) {
+            shared.increment();
+            if (hit.ageMs() > FRESH_MS) refreshLater(breaker, isSeoul, arsId, cityCode, nodeId);
+            return attach(leg, hit.result(), hit.ageMs());
+        }
         if (!breaker.allow()) { breakerSkipped.increment(); return false; }
 
         Future<RealtimeLookup> f;
@@ -150,17 +171,37 @@ public class RealtimeEnricher {
         } catch (Exception e) {
             return false;
         }
+        return attach(leg, r, 0);
+    }
+
+    /** 노선이 맞는 첫 도착을 leg 에 붙여요. ageMs 만큼 지난 결과면 도착을 그만큼 당기고, 이미 지난 버스는 건너뛰어요. */
+    private boolean attach(Map<String, Object> leg, RealtimeLookup r, long ageMs) {
         String routeNo = String.valueOf(leg.getOrDefault("route", ""));
+        int ageSec = (int) (ageMs / 1000);
         for (BusArrival a : r.arrivals()) {
-            if (a.routeNo().equals(routeNo)) {
-                leg.put("realtimeMin", a.etaMin());
-                leg.put("realtimeSec", a.etaSec());
-                leg.put("realtimeStopsLeft", a.stopsLeft());
-                attached.increment();
-                return true;
-            }
+            if (!a.routeNo().equals(routeNo)) continue;
+            int eta = a.etaSec() - ageSec;
+            if (eta < 0) continue;
+            leg.put("realtimeMin", (int) Math.round(eta / 60.0));
+            leg.put("realtimeSec", eta);
+            leg.put("realtimeStopsLeft", a.stopsLeft());
+            if (ageSec > 0) leg.put("realtimeAgeSec", ageSec);
+            attached.increment();
+            return true;
         }
         return false;
+    }
+
+    /** 기다리지 않고 풀에서 새로 받아 둬요(다음 요청용). 풀이 차 있거나 차단기가 열려 있으면 그만둬요. */
+    private void refreshLater(CircuitBreaker breaker, boolean isSeoul, String arsId, String cityCode, String nodeId) {
+        if (!breaker.allow()) return;
+        try {
+            pool.submit(() -> fetch(breaker, isSeoul, arsId, cityCode, nodeId));
+            attempts.increment();
+        } catch (RejectedExecutionException e) {
+            rejected.increment();
+            breaker.release();
+        }
     }
 
     /** 풀 스레드에서 원본 조회 + 결과 집계. 기다리던 요청이 먼저 떠나도 여기서 끝까지 센다. */
@@ -212,6 +253,7 @@ public class RealtimeEnricher {
         m.put("rejected", rejected.sum());
         m.put("breakerSkipped", breakerSkipped.sum());
         m.put("outsideWindow", outsideWindow.sum());
+        m.put("shared", shared.sum());
         m.put("tagoBreakerOpen", tagoBreaker.isOpen());
         m.put("seoulBreakerOpen", seoulBreaker.isOpen());
         m.put("breakerOpens", tagoBreaker.opens() + seoulBreaker.opens());
