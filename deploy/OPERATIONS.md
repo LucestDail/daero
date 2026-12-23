@@ -21,7 +21,7 @@
 ## 동작 요약 (2026-12-20 기준)
 - **경로 캐시**: 같은 질의(좌표 소수 4자리·출발 분·대안 수)는 3분, 최대 1,000개. `daero.plan-cache.*`. 1,000개가 차도 힙 +10MB 안쪽(실측).
 - **실시간 부착**: 풀 4개·대기열 32, 1.5초 기다림(12-21 0.9초에서 올림), 요청 시각이 지금 ±30분일 때만, 원본별 연속 5번 실패면 60초 쉼. 같은 정류장 결과는 60초 동안 나눠 써요(`share-ms`, stats 의 `shared`). `daero.realtime.*`.
-- **대안·철도·기다림(12-22)**: 대안이 모자라면 주요 노선을 빼고 최대 6번(0.7초 안) 더 찾아요. 그날 TAGO 열차 목록과 안 맞는 KTDB 열차는 막고 최대 2번 다시 찾아요. 첫 차를 40분 넘게 기다리면 `waitNote`, 걷는 게 빠르면(그때는 6km까지) 도보 추천.
+- **대안·철도·기다림(12-22)**: 대안이 모자라면 주요 노선을 빼고 최대 6번(0.7초 안) 더 찾아요. 이 계산은 한 번에 한 요청만, 게이트가 붐비지 않을 때만 해요(12-23, stats 의 `alternatives.filled·skippedBusy`). 그날 TAGO 열차 목록과 안 맞는 KTDB 열차는 막고 최대 2번 다시 찾아요. 첫 차를 40분 넘게 기다리면 `waitNote`, 걷는 게 빠르면(그때는 6km까지) 도보 추천.
 - **서울 실시간**: 정류장 CSV 의 4자리 서울 번호에 0을 채워 5자리로 불러요(전에는 서울 정류장 27%가 조용히 빠졌어요).
   서울 API 의 `headerCd` 로 실패(WARN)·정류장 모름(INFO, 10분 캐시)·버스 없음(DEBUG)을 나눠 남겨요.
 - **집계**: `/api/gtfs/stats` 의 `realtime`(attempts·ok·noArrivals·notFound·failed·attached·late·rejected·breakerSkipped·outsideWindow)과 `planCache`(hits·misses·size). 기동 후 누적이에요.

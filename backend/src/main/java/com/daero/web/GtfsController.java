@@ -42,6 +42,7 @@ public class GtfsController {
             m.put("realtime", realtime.stats());
             m.put("railFare", railFares.stats());
             m.put("planCache", planCache.stats());
+            m.put("alternatives", PlanController.alternativesStats());
             return m;
         }
         m.put("loaded", !f.isEmpty());

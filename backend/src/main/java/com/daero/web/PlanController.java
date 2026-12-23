@@ -188,7 +188,11 @@ public class PlanController {
         // 주요 노선을 빼고 더 찾아 채워요(12-22 실측: 대안 4개 요청 31건 중 다 받은 건 1건).
         List<RaptorRouter.Result> extra = List.of();
         int have = distinct(normal, rail, walk);
-        if (alts + 1 > have && !normal.isEmpty()) {
+        boolean wantMore = alts + 1 > have && !normal.isEmpty();
+        boolean slot = wantMore && !gate.hasWaiters() && altSlot.tryAcquire();
+        if (wantMore && !slot) altSkipped.increment();
+        if (slot) try {
+            altFilled.increment();
             final RaptorRouter.Avoid av = avoid;
             final List<RaptorRouter.Result> n0 = normal, r0 = rail;
             final int want = alts + 1 - have;
@@ -198,8 +202,10 @@ public class PlanController {
             });
             @SuppressWarnings("unchecked") List<RaptorRouter.Result> e0 = (List<RaptorRouter.Result>) more[0];
             extra = e0; queryMs += (Long) more[1];
-            prefetchRail(extra, List.of(), day);
+        } finally {
+            altSlot.release();
         }
+        if (!extra.isEmpty()) prefetchRail(extra, List.of(), day);
         Map<String, Object> m = renderTagged(tt, normal, rail, extra, walk, walkFar, departSec, alts, queryMs, day);
         m.put("date", day.toString());
         m.put("day", holidays.label(day));
@@ -213,7 +219,22 @@ public class PlanController {
 
     /** 그날 없는 열차를 막고 다시 찾는 횟수. 대안 채우기는 노선 빼기 MAX_ALT_RUNS 번, MAX_ALT_MS 안에서만 해요. */
     static final int PHANTOM_ROUNDS = 2, MAX_ALT_RUNS = 6;
-    static final long MAX_ALT_MS = 700; // 운영(2코어)은 맥보다 두 배쯤 느려요. 대안 요청이 몰려도 게이트를 오래 쥐지 않게
+    static final long MAX_ALT_MS = 700;
+    /**
+     * 대안 채우기는 한 번에 한 요청만, 게이트가 붐비지 않을 때만 해요. 12-22 배포 뒤 3.34.95.38 이 대안 3개를 요청하기
+     * 시작해(하루 5천여 건) 중앙값 0.39 → 0.87초, 몰아 보내는 부산투어는 95% 19초까지 늘었어요(12-23 실측).
+     */
+    private final java.util.concurrent.Semaphore altSlot = new java.util.concurrent.Semaphore(1);
+    private static final java.util.concurrent.atomic.LongAdder altFilled = new java.util.concurrent.atomic.LongAdder(),
+            altSkipped = new java.util.concurrent.atomic.LongAdder();
+
+    /** /api/gtfs/stats 용: 대안을 더 찾아 채운 수, 붐벼서 건너뛴 수(기동 이후). */
+    public static Map<String, Object> alternativesStats() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("filled", altFilled.sum());
+        m.put("skippedBusy", altSkipped.sum());
+        return m;
+    } // 운영(2코어)은 맥보다 두 배쯤 느려요. 대안 요청이 몰려도 게이트를 오래 쥐지 않게
 
     /** 그날 열차 목록을 받은 철도 구간 중 KTDB 시각에 맞는 열차가 없는 운행(막을 것). 목록이 없거나 비면 막지 않아요. */
     private java.util.Set<Long> phantomTrips(List<RaptorRouter.Result> normal, List<RaptorRouter.Result> rail, java.time.LocalDate day) {

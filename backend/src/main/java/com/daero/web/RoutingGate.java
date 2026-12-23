@@ -40,6 +40,11 @@ public class RoutingGate {
         log.info("[routing-gate] 동시 경로탐색 상한 {} (timeout {}ms)", permits, timeoutMs);
     }
 
+    /** 게이트 자리를 기다리는 요청이 있는지(혼잡). 덜 급한 추가 계산(대안 채우기)은 이때 건너뛰어요. */
+    public boolean hasWaiters() {
+        return semaphore != null && (semaphore.hasQueuedThreads() || semaphore.availablePermits() == 0);
+    }
+
     /** 경로탐색 작업을 게이트 안에서 실행. 대기 초과 시 IllegalStateException(→ 503 매핑). */
     public <T> T run(java.util.function.Supplier<T> work) {
         boolean acquired = false;
