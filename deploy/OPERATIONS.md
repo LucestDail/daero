@@ -73,7 +73,7 @@ sudo systemctl enable --now daero-watchdog.timer
 워치독은 다시 띄우기만 하고 알리지 않는다. 지금 상태와 사용량은 로컬에서 한 번에 본다.
 ```bash
 python3 deploy/daero-report.py              # 지난 24시간
-python3 deploy/daero-report.py --hours 168  # 지난 7일(nginx 로그 보관 14일)
+python3 deploy/daero-report.py --hours 168  # 지난 7일(nginx 로그 보관 30일 — 2026-12-21 부터)
 ```
 - 밖에서 HTTPS·경로 탐침을 재고, 서버에는 SSH로 스크립트를 넘겨 수집만 한다(서버에 설치·저장 없음).
 - 보는 것: 서비스·워치독 재시작·인증서·메모리/스왑·디스크·백업, API 요청·응답 코드·분당 최대, TAGO 실패,
@@ -93,7 +93,7 @@ python3 deploy/daero-report.py --hours 168  # 지난 7일(nginx 로그 보관 14
 서버엔 GTFS 원본이 없고 **스냅샷(`timetable.bin`)과 `bus_stops.csv`만** 상주.
 - 백업: `~/daero/deploy/backup-snapshot.sh` → `~/daero/backup/` 에 타임스탬프 사본(최근 3개, 이름 속 타임스탬프 순으로 정리).
   2026-12-20 전 판은 `ls -t` 로 정리해서 `cp -p` 로 시각이 같은 새 사본을 바로 지웠어요. 서버 백업이 7·8월 사본 3개뿐인 이유예요. 크론 예:
-  `0 4 * * 0 /home/ubuntu/daero/deploy/backup-snapshot.sh`(매주 일 04:00).
+  `0 4 * * 0 /home/ubuntu/daero/deploy/backup-snapshot.sh >> /home/ubuntu/daero/backup/backup.log 2>&1`(매주 일 04:00).
 - 스냅샷 손상/유실 복구: 백업본을 `~/daero/data/timetable.bin` 로 복원 후 `sudo systemctl restart daero`.
 - KTDB 전국 GTFS 는 `calendar.txt` 서비스가 하나(모든 요일)뿐이라 요일 구분이 없어요. 스냅샷 형식에도 요일 정보는 없어요.
 - 스냅샷 **재빌드**(데이터 갱신 시)는 GTFS 원본이 있는 로컬/개발 머신에서:
