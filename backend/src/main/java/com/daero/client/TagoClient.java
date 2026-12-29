@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * TAGO(국가대중교통정보센터) 버스도착정보 조회 — 정류소별 실시간 도착예정.
  * data.go.kr 게이트웨이가 User-Agent 없으면 403 → UA 필수. 갱신 10~20초라 15초 캐시.
+ * 2026-12-29 국토교통부 공지로 새 주소(ArvlInfo, 오퍼레이션 첫 글자 대문자)를 써요. 옛 주소는 2027-03-29쯤 멈춰요.
  * 인증키는 환경변수 TAGO_KEY(디코딩된 원본)로만 주입(코드/깃에 미포함).
  */
 @Slf4j
@@ -27,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class TagoClient {
 
     private static final String BASE =
-            "http://apis.data.go.kr/1613000/ArvlInfoInqireService/getSttnAcctoArvlPrearngeInfoList";
+            "https://apis.data.go.kr/1613000/ArvlInfo/GetSttnAcctoArvlPrearngeInfoList";
     private static final String UA = "Mozilla/5.0 (compatible; daero/1.0; +https://daero.duckdns.org)";
     private static final long TTL_MS = 15_000;
     private static final int MAX_CACHE = 50_000;
