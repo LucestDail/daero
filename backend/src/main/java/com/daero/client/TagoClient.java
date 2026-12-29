@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * TAGO(국가대중교통정보센터) 버스도착정보 조회 — 정류소별 실시간 도착예정.
  * data.go.kr 게이트웨이가 User-Agent 없으면 403 → UA 필수. 갱신 10~20초라 15초 캐시.
  * 2026-12-29 국토교통부 공지로 새 주소(ArvlInfo, 오퍼레이션 첫 글자 대문자)를 써요. 옛 주소는 2027-03-29쯤 멈춰요.
+ * 새 주소는 제주 옛 코드 39(새 코드 39010)와 사천 38060 등 20개 도시에 99 로 답해요(2026-12-30 실측). 그때만 옛 주소에 한 번 더 물어요.
  * 인증키는 환경변수 TAGO_KEY(디코딩된 원본)로만 주입(코드/깃에 미포함).
  */
 @Slf4j
@@ -29,6 +30,8 @@ public class TagoClient {
 
     private static final String BASE =
             "https://apis.data.go.kr/1613000/ArvlInfo/GetSttnAcctoArvlPrearngeInfoList";
+    static final String OLD_BASE =
+            "https://apis.data.go.kr/1613000/ArvlInfoInqireService/getSttnAcctoArvlPrearngeInfoList";
     private static final String UA = "Mozilla/5.0 (compatible; daero/1.0; +https://daero.duckdns.org)";
     private static final long TTL_MS = 15_000;
     private static final int MAX_CACHE = 50_000;
@@ -69,10 +72,12 @@ public class TagoClient {
         if (c != null && now - c.ts < TTL_MS) return c.result;
         RealtimeLookup r;
         try {
-            String url = BASE + "?serviceKey=" + enc(serviceKey)
+            String query = "?serviceKey=" + enc(serviceKey)
                     + "&cityCode=" + enc(cityCode) + "&nodeId=" + enc(nodeId)
                     + "&numOfRows=50&pageNo=1&_type=json";
-            r = parse(get(url));
+            r = parse(get(BASE + query));
+            // 오류 «답»일 때만 옛 주소로. 연결 거절·시간 초과는 같은 관문이라 다시 물어도 같고 두 배로 기다리게 된다.
+            if (r.status() == RealtimeLookup.Status.ERROR) r = askOld(query, r);
         } catch (Exception e) {
             r = RealtimeLookup.error(null, e.getMessage());
         }
@@ -86,6 +91,15 @@ public class TagoClient {
         return r;
     }
 
+    private RealtimeLookup askOld(String query, RealtimeLookup fromNew) {
+        try {
+            RealtimeLookup old = parse(get(OLD_BASE + query));
+            return old.status() == RealtimeLookup.Status.ERROR ? fromNew : old;
+        } catch (Exception e) {
+            return fromNew;
+        }
+    }
+
     /**
      * 응답 본문 → 결과. resultCode 00 정상, 03 데이터 없음(버스 없음), 그 밖(22 한도 초과, 30 키 미등록 등)은 실패.
      * 한도 초과 때는 JSON 대신 XML 이 오므로 readTree 가 실패해 예외 → 실패로 센다.
@@ -93,7 +107,9 @@ public class TagoClient {
     RealtimeLookup parse(String body) throws Exception {
         List<BusArrival> out = new ArrayList<>();
         JsonNode root = om.readTree(body);
+        // 새 주소는 오류일 때 response 껍데기 없이 {"header":{…}} 만 보낸다
         JsonNode header = root.path("response").path("header");
+        if (header.isMissingNode()) header = root.path("header");
         String code = header.path("resultCode").asText("");
         String detail = "resultCode=" + code + " " + header.path("resultMsg").asText("");
         if ("03".equals(code)) return RealtimeLookup.of(out, detail);
@@ -113,7 +129,8 @@ public class TagoClient {
                 n.path("arrtime").asInt(0));
     }
 
-    private String get(String apiUrl) throws Exception {
+    /** 시험에서 바꿔 끼우려고 패키지 공개. */
+    String get(String apiUrl) throws Exception {
         HttpURLConnection con = (HttpURLConnection) new URL(apiUrl).openConnection();
         try {
             con.setRequestMethod("GET");
