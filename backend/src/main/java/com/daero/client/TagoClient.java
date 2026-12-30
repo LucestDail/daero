@@ -3,6 +3,7 @@ package com.daero.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -27,7 +28,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * 그래서 새 주소를 먼저 묻고, 빈틈이 있는 도시(CHECK_OLD)와 비었거나 오류인 답만 옛 주소로 확인해 더 많은 쪽을 써요.
  * 경기 31개 시·군은 새 주소의 도착 버스가 옛 주소의 절반 아래, 울산·목포·여수·군산·구미는 정상 코드로 0대, 사천은 99.
  * 제주는 코드 39 가 39010(제주시)·39020(서귀포시)로 갈렸고, 한 정류장의 버스가 두 코드에 나뉘어 나와 둘을 합쳐요.
- * 대구·창원 등 나머지는 새 주소가 같거나 더 많아요. 옛 주소가 멈추면 경기는 경기도 API 같은 대안이 필요해요.
+ * 대구·창원 등 나머지는 새 주소가 같거나 더 많아요.
+ * 경기·울산은 지역이 직접 내는 API({@link RegionBusClient})를 먼저 묻고, 실패했을 때만 여기 주소로 내려와요.
  * 인증키는 환경변수 TAGO_KEY(디코딩된 원본)로만 주입(코드/깃에 미포함).
  */
 @Slf4j
@@ -59,11 +61,19 @@ public class TagoClient {
 
     private final String serviceKey;
     private final ObjectMapper om;
+    private final RegionBusClient region;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
 
-    public TagoClient(@Value("${tago.service-key:}") String serviceKey, ObjectMapper om) {
+    /** 지역 API 없이 TAGO 만 쓴다. */
+    public TagoClient(String serviceKey, ObjectMapper om) {
+        this(serviceKey, om, new RegionBusClient("", 0, om));
+    }
+
+    @Autowired
+    public TagoClient(@Value("${tago.service-key:}") String serviceKey, ObjectMapper om, RegionBusClient region) {
         this.serviceKey = serviceKey == null ? "" : serviceKey.trim();
         this.om = om;
+        this.region = region;
     }
 
     public boolean isEnabled() {
@@ -91,6 +101,10 @@ public class TagoClient {
         long now = System.currentTimeMillis();
         Cached c = cache.get(key);
         if (c != null && !c.partial && now - c.ts < TTL_MS) return c.result;
+        if (region.supports(cityCode, nodeId)) {
+            RealtimeLookup direct = region.lookup(cityCode, nodeId);
+            if (direct.status() != RealtimeLookup.Status.ERROR) return keep(key, direct);
+        }
         String query = query(cityCode, nodeId);
         boolean check = cityCode.startsWith("31") || CHECK_OLD.contains(cityCode);
         int budget = check ? BUDGET_CHECK_MS : BUDGET_EMPTY_MS;
@@ -105,13 +119,16 @@ public class TagoClient {
             int left = (int) Math.max(500, budget - (System.currentTimeMillis() - now));
             r = better(r, ask(OLD_BASE + query, left), check);
         }
-        now = System.currentTimeMillis();
         if (r.status() == RealtimeLookup.Status.ERROR) {
             log.warn("[tago] 도착조회 실패 city={} node={}: {}", cityCode, nodeId, r.detail());
             return RealtimeLookup.error(c != null ? c.result.arrivals() : null, r.detail());
         }
         if (r.status() == RealtimeLookup.Status.NO_ARRIVALS) log.debug("[tago] 버스 없음 city={} node={}", cityCode, nodeId);
-        cache.put(key, new Cached(now, r, false));
+        return keep(key, r);
+    }
+
+    private RealtimeLookup keep(String key, RealtimeLookup r) {
+        cache.put(key, new Cached(System.currentTimeMillis(), r, false));
         if (cache.size() > MAX_CACHE) cache.clear();
         return r;
     }
