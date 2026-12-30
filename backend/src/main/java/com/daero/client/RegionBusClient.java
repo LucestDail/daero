@@ -44,6 +44,11 @@ public class RegionBusClient {
     private static final Pattern ULSAN_NODE = Pattern.compile("USB\\d{6,12}");
     static final int CONNECT_MS = 800;
     static final int READ_MS = 1_200;
+    /**
+     * 플랫폼 서버 여러 대 중 일부가 멀쩡한 키를 401(AGW-E40102)로 거절할 때가 있다. 2026-12-31 02시: 새 연결 20번 중 10번,
+     * 거절한 서버는 시계도 3~13분 늦었다. 거절은 0.06초 만에 오니 바로 다시 물어 다른 서버로 간다.
+     */
+    static final int TRIES_ON_REFUSAL = 3;
     static final int BREAKER_FAILURES = 5;
     private static final long BREAKER_OPEN_MS = 300_000;
     /** 경기도 노선 종류 번호 → TAGO 가 쓰던 이름. 모르는 번호는 비워 둔다. */
@@ -100,7 +105,7 @@ public class RegionBusClient {
         RealtimeLookup r;
         try {
             String id = nodeId.substring(3);
-            r = isUlsan(cityCode, nodeId) ? parseUlsan(get(ULSAN + id)) : parseGyeonggi(get(GYEONGGI + id));
+            r = isUlsan(cityCode, nodeId) ? parseUlsan(fetch(ULSAN + id)) : parseGyeonggi(fetch(GYEONGGI + id));
         } catch (Exception e) {
             r = RealtimeLookup.error(null, e.getClass().getSimpleName() + " " + e.getMessage());
         }
@@ -183,6 +188,21 @@ public class RegionBusClient {
         return l.getLength() == 0 ? "" : l.item(0).getTextContent().trim();
     }
 
+    /** 키 거절(401)만 바로 다시 묻는다. 시간 초과나 다른 오류는 기다림이 길어지니 한 번으로 끝낸다. 다시 묻는 것도 하루 몫에 센다. */
+    private String fetch(String url) throws Exception {
+        for (int i = 1; ; i++) {
+            try {
+                return get(url);
+            } catch (KeyRefused e) {
+                if (i >= TRIES_ON_REFUSAL || !take(LocalDate.now(RealtimeEnricher.KST))) throw e;
+            }
+        }
+    }
+
+    static class KeyRefused extends java.io.IOException {
+        KeyRefused() { super("HTTP 401"); }
+    }
+
     /** 시험에서 바꿔 끼우려고 패키지 공개. */
     String get(String url) throws Exception {
         HttpURLConnection con = (HttpURLConnection) URI.create(url).toURL().openConnection();
@@ -193,6 +213,7 @@ public class RegionBusClient {
             con.setConnectTimeout(CONNECT_MS);
             con.setReadTimeout(READ_MS);
             int code = con.getResponseCode();
+            if (code == 401) throw new KeyRefused();
             if (code != 200) throw new java.io.IOException("HTTP " + code);
             try (InputStream in = con.getInputStream()) {
                 return new String(in.readAllBytes(), StandardCharsets.UTF_8);

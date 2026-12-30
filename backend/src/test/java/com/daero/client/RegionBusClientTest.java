@@ -40,10 +40,12 @@ class RegionBusClientTest {
     /** 정해 둔 답을 주고 부른 주소를 적는다. null 이면 연결 거절. */
     private static class Fake extends RegionBusClient {
         String body;
+        int refusals;
         final List<String> urls = new ArrayList<>();
         Fake(String body, int cap) { super("dummy", cap, new ObjectMapper()); this.body = body; }
         @Override String get(String url) throws Exception {
             urls.add(url);
+            if (refusals-- > 0) throw new KeyRefused();
             if (body == null) throw new java.net.ConnectException("Connection refused");
             return body;
         }
@@ -135,6 +137,29 @@ class RegionBusClientTest {
         assertThat(t.calls).isZero();
         assertThat(t.lookup("31010", "GGB201000156").status()).isEqualTo(RealtimeLookup.Status.OK);
         assertThat(t.calls).isPositive();
+    }
+
+    @Test
+    void 키_거절만_바로_다시_묻고_세_번이면_그만둔다() {
+        Fake f = new Fake(GG, 100);
+        f.refusals = 2;
+        assertThat(f.lookup("31010", "GGB201000008").status()).isEqualTo(RealtimeLookup.Status.OK);
+        assertThat(f.urls).hasSize(3);
+
+        f.refusals = 99;
+        RealtimeLookup r = f.lookup("31010", "GGB201000008");
+        assertThat(r.status()).isEqualTo(RealtimeLookup.Status.ERROR);
+        assertThat(r.detail()).contains("HTTP 401");
+        assertThat(f.urls).hasSize(3 + RegionBusClient.TRIES_ON_REFUSAL);
+
+        Fake down = new Fake(null, 100);
+        down.lookup("31010", "GGB201000008");
+        assertThat(down.urls).as("연결 실패는 한 번만").hasSize(1);
+
+        Fake capped = new Fake(GG, 2);
+        capped.refusals = 99;
+        capped.lookup("31010", "GGB201000008");
+        assertThat(capped.urls).as("다시 묻는 것도 하루 상한 안에서").hasSize(2);
     }
 
     @Test
