@@ -91,6 +91,11 @@ class RegionBusClientTest {
         assertThat(c.supports("31010", "GGB201000156")).isTrue();
         assertThat(c.supports("26", "USB195030614")).isTrue();
         assertThat(c.supports("23", "ICB168000001")).isFalse();
+        // 서울·인천으로 적힌 경기도 번호는 맡고, 서울 번호나 먼 도시로 적힌 것은 맡지 않는다
+        assertThat(c.supports("11", "GGB114000223")).isTrue();
+        assertThat(c.supports("23", "GGB163000502")).isTrue();
+        assertThat(c.supports("11", "SEB101000230")).isFalse();
+        assertThat(c.supports("32390", "GGB277103918")).isFalse();
         assertThat(c.supports("31010", "GGB1&x=2")).isFalse();
         assertThat(new RegionBusClient("", 10, new ObjectMapper()).supports("31010", "GGB201000156")).isFalse();
     }
@@ -119,6 +124,17 @@ class RegionBusClientTest {
         for (int i = 0; i < 8; i++)
             assertThat(t.lookup("31010", "GGB20100010" + i).arrivals()).hasSize(1);
         assertThat(f.urls).hasSize(RegionBusClient.BREAKER_FAILURES);
+    }
+
+    @Test
+    void TAGO가_모르는_번호는_실패를_버스없음으로_바꾸지_않는다() {
+        Fake f = new Fake("{\"response\":{\"msgHeader\":{\"resultCode\":1}}}", 100);
+        Tago t = new Tago(f);
+        assertThat(t.lookup("23", "GGB166000323").status()).isEqualTo(RealtimeLookup.Status.ERROR);
+        assertThat(t.lookup("11", "GGB114000223").status()).isEqualTo(RealtimeLookup.Status.ERROR);
+        assertThat(t.calls).isZero();
+        assertThat(t.lookup("31010", "GGB201000156").status()).isEqualTo(RealtimeLookup.Status.OK);
+        assertThat(t.calls).isPositive();
     }
 
     @Test

@@ -71,8 +71,18 @@ public class RegionBusClient {
         return !apiKey.isEmpty() && (isGyeonggi(cityCode, nodeId) || isUlsan(cityCode, nodeId));
     }
 
+    /**
+     * 경기도 번호(GGB…)인데 정류장 자료에 서울·인천으로 적힌 곳이 6,572곳 있다. TAGO 는 이 번호를 몰라 늘 «버스 없음»이라
+     * 하고 경기도 API 는 답한다(2026-12-30, 50곳에서 0대와 291대). 그 밖의 도시로 적힌 곳은 경기도 API 에도 자료가 없다.
+     */
     private static boolean isGyeonggi(String cityCode, String nodeId) {
-        return cityCode.startsWith("31") && GYEONGGI_NODE.matcher(nodeId).matches();
+        return (cityCode.startsWith("31") || "11".equals(cityCode) || "23".equals(cityCode))
+                && GYEONGGI_NODE.matcher(nodeId).matches();
+    }
+
+    /** TAGO 가 모르는 번호(서울·인천으로 적힌 경기도 번호)라 넘어갈 곳이 없는지. */
+    boolean onlySource(String cityCode, String nodeId) {
+        return !cityCode.startsWith("31") && isGyeonggi(cityCode, nodeId);
     }
 
     private static boolean isUlsan(String cityCode, String nodeId) {
@@ -98,7 +108,7 @@ public class RegionBusClient {
             breaker.success();
             return r;
         }
-        log.warn("[region-bus] 도착조회 실패 city={} node={}: {} → TAGO 로 물어요", cityCode, nodeId, r.detail());
+        log.warn("[region-bus] 도착조회 실패 city={} node={}: {}", cityCode, nodeId, r.detail());
         if (breaker.failure()) log.warn("[region-bus] 연속 실패 → {}분 동안 TAGO 만 써요", BREAKER_OPEN_MS / 60_000);
         return r;
     }

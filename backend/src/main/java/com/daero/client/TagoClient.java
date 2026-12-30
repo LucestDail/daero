@@ -104,6 +104,9 @@ public class TagoClient {
         if (region.supports(cityCode, nodeId)) {
             RealtimeLookup direct = region.lookup(cityCode, nodeId);
             if (direct.status() != RealtimeLookup.Status.ERROR) return keep(key, direct);
+            // TAGO 가 모르는 번호는 물어도 «버스 없음»이라 잘못 답한다. 실패를 실패로 알린다
+            if (region.onlySource(cityCode, nodeId))
+                return RealtimeLookup.error(c != null ? c.result.arrivals() : null, direct.detail());
         }
         String query = query(cityCode, nodeId);
         boolean check = cityCode.startsWith("31") || CHECK_OLD.contains(cityCode);
