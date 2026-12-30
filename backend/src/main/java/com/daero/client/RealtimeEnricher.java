@@ -164,7 +164,9 @@ public class RealtimeEnricher {
             r = f.get(waitMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             late.increment();
-            return false;
+            // 경기 등은 느린 옛 주소를 확인하는 중이라도 새 주소의 답이 먼저 와 있을 수 있다
+            RealtimeLookup.Aged part = isSeoul ? null : tago.peek(cityCode, nodeId, waitMs);
+            return part != null && attach(leg, part.result(), part.ageMs());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
